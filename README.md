@@ -163,6 +163,22 @@ Only films saved to a competition are kept.
 
 Close-call labels are heuristics, not statistical confidence intervals. The app does not add adaptive polish rounds.
 
+### View-only Elo and TrueSkill replays
+
+Use **Ranking model** on a final or provisional ranking to compare the default Bradley–Terry order with:
+
+- **Elo**: starts at 1500, with `K = 32` and a 400-point logistic scale. Ties count as half a point.
+- **[TrueSkill](https://www.microsoft.com/en-us/research/project/trueskill-ranking-system/)**: starts with `μ = 25`, `σ = 25/3`, `β = 25/6`, `τ = 25/300`, and a 10% draw probability. Films sort by conservative score `μ − 3σ`; the view also shows mean `μ` and uncertainty `σ`.
+
+Both models replay all active answers in saved order, including consistency checks and new-film insertions. Undone answers are excluded.
+Each replay starts from fresh ratings. Answer order can affect both models.
+
+The selection and results exist only in React memory. They never enter IndexedDB, local or session storage, cookies, URLs, or exports.
+Leaving or reloading the ranking resets the model to Bradley–Terry.
+Exports retain the original competition data. Comparison scheduling, saved answers, revisions, and future comparisons do not change.
+
+Replay code loads only when needed. The TrueSkill dependency is pinned to avoid [affected MathJS releases](https://github.com/advisories/GHSA-29qv-4j9f-fjw5), with a scoped [patched UUID override](https://github.com/advisories/GHSA-w5hq-g745-h8pq).
+
 ## Data and replay
 
 The browser saves competitions in an IndexedDB database named `pairwise`.
@@ -218,4 +234,4 @@ npm test
 npm run build
 ```
 
-The regression suite covers the ranking engine, archive integrity, IndexedDB transactions, API errors, credential redaction, and static-file serving.
+The regression suite covers ranking and replay mathematics, input immutability, archive integrity, IndexedDB transactions, API errors, credential redaction, and static-file serving.

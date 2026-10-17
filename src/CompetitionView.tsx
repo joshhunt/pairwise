@@ -13,7 +13,8 @@ import {
   Trash2,
   Trophy,
 } from "lucide-react";
-import type { Competition, Film, Outcome, Pair } from "./types";
+import type { Competition, Film, Outcome, Pair, RankedFilm } from "./types";
+import type { ReplayAlgorithm, ReplayRankedFilm } from "./replay";
 import { Poster } from "./components";
 import { getSchedule, rankFilms } from "./engine";
 import { downloadArchive } from "./storage";
@@ -117,6 +118,7 @@ export default function CompetitionView({
       </a>
       {showRanking ? (
         <Ranking
+          key={`${competition.id}:${view}`}
           competition={competition}
           complete={schedule.complete}
           onUndo={undo}
@@ -367,10 +369,49 @@ function Ranking({
   onDelete: () => Promise<void>;
   pending: boolean;
 }) {
-  const ranked = useMemo(() => rankFilms(competition), [competition]);
+  const [model, setModel] = useState<"bradley-terry" | ReplayAlgorithm>(
+    "bradley-terry",
+  );
+  const [replay, setReplay] = useState<{
+    competition: Competition;
+    model: ReplayAlgorithm;
+    ranked?: ReplayRankedFilm[];
+    error?: boolean;
+  } | null>(null);
+  const defaultRanking = useMemo(
+    () => (model === "bradley-terry" ? rankFilms(competition) : null),
+    [competition, model],
+  );
+  useEffect(() => {
+    if (model === "bradley-terry") return;
+    let active = true;
+    import("./replay")
+      .then(({ replayComparisons }) => {
+        if (active)
+          setReplay({
+            competition,
+            model,
+            ranked: replayComparisons(competition, model),
+          });
+      })
+      .catch(() => {
+        if (active) setReplay({ competition, model, error: true });
+      });
+    return () => {
+      active = false;
+    };
+  }, [competition, model]);
+  const currentReplay =
+    replay?.competition === competition && replay.model === model
+      ? replay
+      : null;
+  const ranked: RankedFilm[] | ReplayRankedFilm[] | undefined =
+    model === "bradley-terry"
+      ? (defaultRanking ?? undefined)
+      : currentReplay?.ranked;
   const [historyOpen, setHistoryOpen] = useState(false);
   const films = new Map(competition.films.map((film) => [film.id, film]));
-  const leader = ranked[0];
+  const leader = ranked?.[0];
   return (
     <>
       <div className="ranking-heading">
@@ -437,89 +478,181 @@ function Ranking({
         <span>THE QUESTION</span>
         <strong>{competition.question}</strong>
       </div>
-      {complete && leader && (
-        <div className="winner-banner">
-          <Poster film={leader.film} />
-          <div>
-            <span className="eyebrow">
-              <Trophy size={14} /> YOUR NUMBER ONE
-            </span>
-            <h2>{leader.film.title}</h2>
-            <p>
-              {[leader.film.year, leader.film.director]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-            {leader.close && (
-              <small>A close call, not a clear-cut winner.</small>
-            )}
-          </div>
-          <span className="winner-number">01</span>
+      <div className="ranking-model">
+        <div>
+          <label htmlFor="ranking-model-select">Ranking model</label>
+          <select
+            id="ranking-model-select"
+            value={model}
+            onChange={(event) =>
+              setModel(event.target.value as "bradley-terry" | ReplayAlgorithm)
+            }
+          >
+            <option value="bradley-terry">Bradley–Terry (default)</option>
+            <option value="elo">Elo (view only)</option>
+            <option value="trueskill">TrueSkill (view only)</option>
+          </select>
         </div>
-      )}
-      <section className="ranking-list" aria-label="Film ranking">
-        <div className="ranking-list-header">
-          <span>THE ORDER, ACCORDING TO YOU</span>
-          <span>
-            RELATIVE STRENGTH <Info size={13} />
-          </span>
-        </div>
-        <ol>
-          {ranked.map((item, index) => (
-            <li key={item.film.id}>
-              <span className={`rank-number ${index === 0 ? "first" : ""}`}>
-                {String(index + 1).padStart(2, "0")}
+        {model !== "bradley-terry" && (
+          <p>
+            This temporary view replays active answers in order and excludes
+            undone answers. It saves nothing. Exports and future comparisons
+            stay unchanged.
+          </p>
+        )}
+      </div>
+      {ranked ? (
+        <>
+          {complete && leader && (
+            <div className="winner-banner">
+              <Poster film={leader.film} />
+              <div>
+                <span className="eyebrow">
+                  <Trophy size={14} />{" "}
+                  {model === "bradley-terry"
+                    ? "YOUR NUMBER ONE"
+                    : `${model === "elo" ? "ELO" : "TRUESKILL"} VIEW · NUMBER ONE`}
+                </span>
+                <h2>{leader.film.title}</h2>
+                <p>
+                  {[leader.film.year, leader.film.director]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+                {model === "bradley-terry" &&
+                  "close" in leader &&
+                  leader.close && (
+                    <small>A close call, not a clear-cut winner.</small>
+                  )}
+                {!("relativeScore" in leader) && (
+                  <small>
+                    {model === "elo"
+                      ? `Elo rating ${leader.score.toFixed(1)} · view only`
+                      : `Conservative score ${leader.score.toFixed(2)} · μ ${leader.mean?.toFixed(2)} · σ ${leader.uncertainty?.toFixed(2)} · view only`}
+                  </small>
+                )}
+              </div>
+              <span className="winner-number">01</span>
+            </div>
+          )}
+          <section className="ranking-list" aria-label="Film ranking">
+            <div className="ranking-list-header">
+              <span>
+                {model === "bradley-terry"
+                  ? "THE ORDER, ACCORDING TO YOU"
+                  : `${model === "elo" ? "ELO" : "TRUESKILL"} VIEW · NOT SAVED`}
               </span>
-              <Poster film={item.film} />
-              <div className="rank-film">
-                <h3>{item.film.title}</h3>
-                <span>
-                  {item.film.year || "Year not set"}
-                  {item.close && (
-                    <span
-                      className="close-badge"
-                      title={
-                        item.cyclic
-                          ? "Your answers include a preference cycle involving this film."
-                          : item.tied
-                            ? "You marked a comparison involving this film as a tie."
-                            : "The model gives a nearby film a similar score."
-                      }
-                    >
-                      Too close to call
+              <span>
+                {model === "bradley-terry" ? (
+                  <>
+                    RELATIVE STRENGTH <Info size={13} />
+                  </>
+                ) : model === "elo" ? (
+                  "ELO RATING"
+                ) : (
+                  "CONSERVATIVE SCORE"
+                )}
+              </span>
+            </div>
+            <ol>
+              {ranked.map((item, index) => (
+                <li key={item.film.id}>
+                  <span className={`rank-number ${index === 0 ? "first" : ""}`}>
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                  <Poster film={item.film} />
+                  <div className="rank-film">
+                    <h3>{item.film.title}</h3>
+                    <span>
+                      {item.film.year || "Year not set"}
+                      {"close" in item &&
+                        item.close &&
+                        model === "bradley-terry" && (
+                          <span
+                            className="close-badge"
+                            title={
+                              item.cyclic
+                                ? "Your answers include a preference cycle involving this film."
+                                : item.tied
+                                  ? "You marked a comparison involving this film as a tie."
+                                  : "The model gives a nearby film a similar score."
+                            }
+                          >
+                            Too close to call
+                          </span>
+                        )}
+                    </span>
+                  </div>
+                  {"relativeScore" in item ? (
+                    <>
+                      <div
+                        className="score-track"
+                        aria-label={`Relative strength ${item.relativeScore.toFixed(1)} out of 100`}
+                      >
+                        <div style={{ width: `${item.relativeScore}%` }} />
+                      </div>
+                      <span className="score-value">
+                        {item.relativeScore.toFixed(1)}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="score-value replay-score">
+                      {item.score.toFixed(model === "elo" ? 1 : 2)}
+                      {model === "trueskill" && (
+                        <small>
+                          μ {item.mean?.toFixed(2)} · σ{" "}
+                          {item.uncertainty?.toFixed(2)}
+                        </small>
+                      )}
                     </span>
                   )}
-                </span>
-              </div>
-              <div
-                className="score-track"
-                aria-label={`Relative strength ${item.relativeScore.toFixed(1)} out of 100`}
-              >
-                <div style={{ width: `${item.relativeScore}%` }} />
-              </div>
-              <span className="score-value">
-                {item.relativeScore.toFixed(1)}
-              </span>
-            </li>
-          ))}
-        </ol>
-      </section>
-      <div className="ranking-explainer">
-        <Sparkles size={19} />
-        <div>
-          <h3>A ranking, not a verdict.</h3>
-          <p>
-            Bradley–Terry scores use every answer. Ties count as half a win
-            each. A weak prior keeps unbeaten films finite. Bars show strength
-            relative to your top film, not a percentage rating.
-          </p>
-          <p>
-            “Too close to call” marks ties, preference cycles, or nearby scores
-            with a predicted matchup within 45–55%. It is a caution, not a
-            confidence interval.
-          </p>
+                </li>
+              ))}
+            </ol>
+          </section>
+          <div className="ranking-explainer">
+            <Sparkles size={19} />
+            <div>
+              <h3>A ranking, not a verdict.</h3>
+              {model === "bradley-terry" ? (
+                <>
+                  <p>
+                    Bradley–Terry scores use every answer. Ties count as half a
+                    win each. A weak prior keeps unbeaten films finite. Bars
+                    show strength relative to your top film, not a percentage
+                    rating.
+                  </p>
+                  <p>
+                    “Too close to call” marks ties, preference cycles, or nearby
+                    scores with a predicted matchup within 45–55%. It is a
+                    caution, not a confidence interval.
+                  </p>
+                </>
+              ) : model === "elo" ? (
+                <p>
+                  Elo ratings start at 1500 and change after each active answer.
+                  Ties count as draws. These are raw ratings, not percentages.
+                </p>
+              ) : (
+                <p>
+                  TrueSkill orders films by conservative score (μ − 3σ). μ is
+                  the estimated rating, and σ is uncertainty. These are raw
+                  scores, not percentages.
+                </p>
+              )}
+            </div>
+          </div>
+        </>
+      ) : (
+        <div
+          className="ranking-result-status"
+          role={currentReplay?.error ? "alert" : "status"}
+        >
+          {currentReplay?.error
+            ? `Could not load the ${model === "elo" ? "Elo" : "TrueSkill"} view. Select Bradley–Terry or reload this page.`
+            : `Loading ${model === "elo" ? "Elo" : "TrueSkill"} ranking…`}
         </div>
-      </div>
+      )}
       <div className="ranking-actions">
         <a
           className="button primary"
