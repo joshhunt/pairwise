@@ -100,13 +100,27 @@ For a private package, authenticate with `docker login ghcr.io` and a token with
 ## Use
 
 1. Create a competition and choose a fixed comparison question.
-2. Search for films, or paste one title per line. Optional years use `Title (2023)` or `Title | 2023`.
+2. Add films with search, a pasted list, or a Letterboxd export ZIP.
 3. Choose a film, select **Too close to call**, or undo the last choice.
 4. Pause at any time. The homepage shows saved competitions and their progress.
 5. Open the final ranking, or view a provisional ranking from an in-progress competition card.
 6. Export a JSON backup to keep the data or move it to another browser.
 
 Desktop shortcuts: left/right arrows choose a film, `T` records a tie, and `Z` undoes the last choice.
+
+### Import from Letterboxd
+
+1. Export your Letterboxd data as a ZIP file.
+2. On the create competition screen, choose **Letterboxd ZIP** and select the ZIP.
+3. Choose a **Release year** to preview watched films released in that year.
+4. Add the matching films to your shortlist, then create the competition.
+
+The importer reads only `watched.csv` and uses its `Year` column, not watch dates.
+It ignores ratings, reviews, diary entries, and watchlist files.
+
+The ZIP and full watched list stay in browser memory. They are not uploaded or saved.
+Leaving or reloading the create screen clears the import.
+Only films added to a created competition are saved.
 
 ## Ranking method
 

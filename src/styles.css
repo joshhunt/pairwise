@@ -877,6 +877,36 @@ select {
   line-height: 1.8;
   margin: 4px 0 12px;
 }
+.letterboxd-entry > input {
+  max-width: 100%;
+  min-width: 0;
+}
+.letterboxd-entry > label:not(:first-child) {
+  margin-top: 22px;
+}
+.letterboxd-preview-label {
+  margin-top: 18px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.letterboxd-preview {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 16px;
+  max-height: 310px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.letterboxd-preview .search-result {
+  min-width: 0;
+}
+.letterboxd-preview .search-result .poster {
+  flex: none;
+}
+.letterboxd-preview .search-result > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .shortlist-panel {
   border: 1px solid var(--line);
   border-radius: 7px;
@@ -1966,7 +1996,8 @@ kbd {
     font-size: 11px;
   }
   .tabs {
-    gap: 20px;
+    flex-wrap: wrap;
+    gap: 10px 15px;
   }
   .tabs button {
     font-size: 10px;
@@ -2347,10 +2378,10 @@ kbd {
     font-size: 10px;
   }
   .tabs {
-    gap: 27px;
+    gap: 10px 12px;
   }
   .tabs button {
-    font-size: 12px;
+    font-size: 11px;
   }
   .search-input input {
     font-size: 16px;

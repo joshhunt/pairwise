@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   Check,
+  FileArchive,
   Film as FilmIcon,
   ListPlus,
   LoaderCircle,
@@ -10,6 +11,10 @@ import {
   Search,
   X,
 } from "lucide-react";
+import {
+  MAX_LETTERBOXD_ARCHIVE_BYTES,
+  parseLetterboxdExport,
+} from "./letterboxd";
 import type { Film } from "./types";
 import { Poster } from "./components";
 import { MOVIE_SOURCE_LABEL, MOVIE_SOURCE_URL, searchMovies } from "./movies";
@@ -24,15 +29,98 @@ export default function CreateCompetition({
   const [name, setName] = useState("");
   const [question, setQuestion] = useState("Which film do you prefer?");
   const [films, setFilms] = useState<Film[]>([]);
-  const [mode, setMode] = useState<"search" | "paste">("search");
+  const [mode, setMode] = useState<"search" | "paste" | "letterboxd">("search");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Film[]>([]);
   const [busy, setBusy] = useState(false);
   const [searchError, setSearchError] = useState("");
   const [paste, setPaste] = useState("");
   const [message, setMessage] = useState("");
+  const [importedFilms, setImportedFilms] = useState<Film[]>([]);
+  const [releaseYear, setReleaseYear] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState("");
+  const [importMessage, setImportMessage] = useState("");
+  const importRequest = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const submitting = useRef(false);
+  useEffect(
+    () => () => {
+      importRequest.current += 1;
+    },
+    [],
+  );
+
+  const releaseYears = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const film of importedFilms) {
+      if (film.year) counts.set(film.year, (counts.get(film.year) ?? 0) + 1);
+    }
+    return [...counts].sort(([a], [b]) => Number(b) - Number(a));
+  }, [importedFilms]);
+  const filmsForYear = useMemo(
+    () => importedFilms.filter((film) => film.year === releaseYear),
+    [importedFilms, releaseYear],
+  );
+
+  async function importZip(file: File) {
+    const request = ++importRequest.current;
+    setImportedFilms([]);
+    setReleaseYear("");
+    setImportMessage("");
+    setImportError("");
+    if (file.size > MAX_LETTERBOXD_ARCHIVE_BYTES) {
+      setImportBusy(false);
+      setImportError(
+        "This ZIP exceeds the 25 MiB import limit. Choose a smaller export.",
+      );
+      return;
+    }
+    setImportBusy(true);
+    try {
+      const imported = await parseLetterboxdExport(
+        new Uint8Array(await file.arrayBuffer()),
+      );
+      if (request !== importRequest.current) return;
+      setImportedFilms(imported);
+      if (!imported.some((film) => film.year)) {
+        setImportError(
+          "No watched films with a release year were found in this ZIP.",
+        );
+      }
+    } catch (error) {
+      if (request !== importRequest.current) return;
+      setImportError(
+        error instanceof Error
+          ? error.message
+          : "Cannot read this ZIP. Choose a Letterboxd export with watched.csv.",
+      );
+    } finally {
+      if (request === importRequest.current) setImportBusy(false);
+    }
+  }
+
+  function addReleaseYear() {
+    if (importBusy || pending || !releaseYear || !filmsForYear.length) return;
+    const ids = new Set(films.map((film) => film.id));
+    const titles = new Set(
+      films.map(
+        (film) => `${film.title.toLowerCase()}\u0000${film.year ?? ""}`,
+      ),
+    );
+    const additions: Film[] = [];
+    for (const film of filmsForYear) {
+      const titleYear = `${film.title.toLowerCase()}\u0000${film.year ?? ""}`;
+      if (ids.has(film.id) || titles.has(titleYear)) continue;
+      additions.push(film);
+      ids.add(film.id);
+      titles.add(titleYear);
+    }
+    setFilms((previous) => [...previous, ...additions]);
+    setImportMessage(
+      `${additions.length} ${additions.length === 1 ? "film" : "films"} added. ${filmsForYear.length - additions.length} already present.`,
+    );
+  }
 
   useEffect(() => {
     setResults([]);
@@ -176,15 +264,24 @@ export default function CreateCompetition({
             <div className="tabs" aria-label="Film entry method">
               <button
                 className={mode === "search" ? "active" : ""}
+                aria-pressed={mode === "search"}
                 onClick={() => setMode("search")}
               >
                 <Search size={16} /> Search films
               </button>
               <button
                 className={mode === "paste" ? "active" : ""}
+                aria-pressed={mode === "paste"}
                 onClick={() => setMode("paste")}
               >
                 <ListPlus size={16} /> Paste a list
+              </button>
+              <button
+                className={mode === "letterboxd" ? "active" : ""}
+                aria-pressed={mode === "letterboxd"}
+                onClick={() => setMode("letterboxd")}
+              >
+                <FileArchive size={16} /> Letterboxd ZIP
               </button>
             </div>
             {mode === "search" ? (
@@ -260,7 +357,7 @@ export default function CreateCompetition({
                 </div>
               </>
             ) : (
-              <div className="paste-entry">
+              <div className="paste-entry" hidden={mode !== "paste"}>
                 <label htmlFor="film-list">
                   One film per line. Add the year in parentheses if you know it.
                 </label>
@@ -283,6 +380,98 @@ export default function CreateCompetition({
                 <p className="field-hint">
                   Manual entries work offline. Posters are optional.
                 </p>
+              </div>
+            )}
+            {mode === "letterboxd" && (
+              <div className="letterboxd-entry">
+                <label htmlFor="letterboxd-zip">Letterboxd export ZIP</label>
+                <input
+                  id="letterboxd-zip"
+                  type="file"
+                  accept=".zip,application/zip"
+                  disabled={pending}
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = "";
+                    if (file) void importZip(file);
+                  }}
+                />
+                <p className="field-hint">
+                  Your ZIP stays in this browser. Only watched.csv is used.
+                </p>
+                {importBusy && (
+                  <p className="field-hint" role="status">
+                    <LoaderCircle className="spinner" size={16} /> Reading ZIP…
+                  </p>
+                )}
+                {importError && (
+                  <p className="inline-error" role="alert">
+                    {importError}
+                  </p>
+                )}
+                {releaseYears.length > 0 && (
+                  <>
+                    <label htmlFor="letterboxd-release-year">
+                      Release year
+                    </label>
+                    <select
+                      id="letterboxd-release-year"
+                      value={releaseYear}
+                      disabled={importBusy || pending}
+                      onChange={(event) => {
+                        setReleaseYear(event.target.value);
+                        setImportMessage("");
+                      }}
+                    >
+                      <option value="">Choose a release year</option>
+                      {releaseYears.map(([year, count]) => (
+                        <option key={year} value={year}>
+                          {year} ({count} {count === 1 ? "film" : "films"})
+                        </option>
+                      ))}
+                    </select>
+                    <p className="field-hint">
+                      Release year is the film&apos;s Year column, not the year
+                      you watched it.
+                    </p>
+                    {releaseYear && (
+                      <>
+                        <p className="letterboxd-preview-label">
+                          Watched films released in {releaseYear} (
+                          {filmsForYear.length})
+                        </p>
+                        <ol
+                          className="letterboxd-preview"
+                          aria-label={`Watched films released in ${releaseYear}`}
+                        >
+                          {filmsForYear.map((film) => (
+                            <li className="search-result" key={film.id}>
+                              <Poster film={film} />
+                              <span>
+                                <strong>{film.title}</strong>
+                                <small>{film.year}</small>
+                              </span>
+                            </li>
+                          ))}
+                        </ol>
+                        <button
+                          className="button secondary"
+                          disabled={
+                            importBusy || pending || !filmsForYear.length
+                          }
+                          onClick={addReleaseYear}
+                        >
+                          <Plus size={16} /> Add {releaseYear} films
+                        </button>
+                        {importMessage && (
+                          <p className="field-hint" role="status">
+                            {importMessage}
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
               </div>
             )}
             <p className="sr-only" role="status">
