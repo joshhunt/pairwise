@@ -22,65 +22,96 @@ export default function CompetitionView({
   view,
   onUpdate,
   onDelete,
+  pending,
+  saveError,
 }: {
   competition: Competition;
   view: "compare" | "ranking";
-  onUpdate: (competition: Competition) => boolean;
-  onDelete: () => void;
+  onUpdate: (competition: Competition) => Promise<boolean>;
+  onDelete: () => Promise<void>;
+  pending: boolean;
+  saveError: boolean;
 }) {
   const schedule = useMemo(() => getSchedule(competition), [competition]);
   const answerTime = useRef(-Infinity);
+  const pendingRef = useRef(false);
   const showRanking = view === "ranking" || schedule.complete;
   const base = `#/competition/${competition.id}`;
 
-  function undo() {
-    if (!competition.comparisons.length) return;
+  async function undo() {
+    if (pendingRef.current || pending || !competition.comparisons.length)
+      return;
+    pendingRef.current = true;
     const last = competition.comparisons[competition.comparisons.length - 1];
     const now = new Date().toISOString();
-    if (
-      onUpdate({
-        ...competition,
-        comparisons: competition.comparisons.slice(0, -1),
-        retractedComparisons: [
-          ...(competition.retractedComparisons ?? []),
-          { ...last, retractedAt: now },
-        ],
-        updatedAt: now,
-      })
-    ) {
-      answerTime.current = -Infinity;
-      location.hash = `${base}/compare`;
+    try {
+      if (
+        await onUpdate({
+          ...competition,
+          comparisons: competition.comparisons.slice(0, -1),
+          retractedComparisons: [
+            ...(competition.retractedComparisons ?? []),
+            { ...last, retractedAt: now },
+          ],
+          updatedAt: now,
+        })
+      ) {
+        answerTime.current = -Infinity;
+        location.hash = `${base}/compare`;
+      }
+    } finally {
+      pendingRef.current = false;
     }
   }
 
-  function answer(
+  async function answer(
     pair: Pair,
     leftId: string,
     rightId: string,
     outcome: Outcome,
   ) {
-    if (performance.now() - answerTime.current < 220) return;
-    answerTime.current = performance.now();
-    onUpdate({
-      ...competition,
-      updatedAt: new Date().toISOString(),
-      comparisons: [
-        ...competition.comparisons,
-        {
-          id: crypto.randomUUID(),
-          leftId,
-          rightId,
-          outcome,
-          phase: pair.phase,
-          timestamp: new Date().toISOString(),
-        },
-      ],
-    });
+    if (
+      pendingRef.current ||
+      pending ||
+      performance.now() - answerTime.current < 220
+    )
+      return;
+    pendingRef.current = true;
+    const now = new Date().toISOString();
+    try {
+      if (
+        await onUpdate({
+          ...competition,
+          updatedAt: now,
+          comparisons: [
+            ...competition.comparisons,
+            {
+              id: crypto.randomUUID(),
+              leftId,
+              rightId,
+              outcome,
+              phase: pair.phase,
+              timestamp: now,
+            },
+          ],
+        })
+      )
+        answerTime.current = performance.now();
+    } finally {
+      pendingRef.current = false;
+    }
   }
 
   return (
     <main className="page-width competition-page">
-      <a className="back-link" href="#/">
+      <a
+        className="back-link"
+        href="#/"
+        aria-disabled={pending}
+        onClick={(event) => {
+          if (pendingRef.current || pending) event.preventDefault();
+        }}
+      >
         <ArrowLeft size={16} /> Your competitions
       </a>
       {showRanking ? (
@@ -89,6 +120,7 @@ export default function CompetitionView({
           complete={schedule.complete}
           onUndo={undo}
           onDelete={onDelete}
+          pending={pending}
         />
       ) : (
         <>
@@ -101,8 +133,16 @@ export default function CompetitionView({
                   : "01 / First impressions"}
               </span>
             </div>
-            <span className="saved-label">
-              <Check size={13} /> Saved on this device
+            <span className="saved-label" role="status">
+              {pending ? (
+                "Saving…"
+              ) : saveError ? (
+                "Save failed"
+              ) : (
+                <>
+                  <Check size={13} /> Saved on this device
+                </>
+              )}
             </span>
           </div>
           <div
@@ -126,6 +166,7 @@ export default function CompetitionView({
               onAnswer={answer}
               onUndo={undo}
               canUndo={competition.comparisons.length > 0}
+              pending={pending}
             />
           )}
           <p className="comparison-assurance">
@@ -135,7 +176,13 @@ export default function CompetitionView({
               : "Trust your first instinct. Your ranking stays hidden so it cannot influence your choices."}
           </p>
           <div className="pause-row">
-            <a href="#/">
+            <a
+              href="#/"
+              aria-disabled={pending}
+              onClick={(event) => {
+                if (pendingRef.current || pending) event.preventDefault();
+              }}
+            >
               Save & take a break <ArrowRight size={14} />
             </a>
             <span>You can pick up exactly where you left off.</span>
@@ -155,6 +202,7 @@ function PairChoice({
   onAnswer,
   onUndo,
   canUndo,
+  pending,
 }: {
   pair: Pair;
   films: Film[];
@@ -166,9 +214,10 @@ function PairChoice({
     leftId: string,
     rightId: string,
     outcome: Outcome,
-  ) => void;
-  onUndo: () => void;
+  ) => Promise<void>;
+  onUndo: () => Promise<void>;
   canUndo: boolean;
+  pending: boolean;
 }) {
   const [flipped] = useState(() => Math.random() < 0.5);
   const left = films.find(
@@ -188,6 +237,7 @@ function PairChoice({
         /INPUT|TEXTAREA|SELECT/.test((event.target as HTMLElement).tagName)
       )
         return;
+      if (pending) return;
       if (
         event.key === "ArrowLeft" ||
         event.key === "ArrowRight" ||
@@ -211,7 +261,7 @@ function PairChoice({
     }
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [pair, left.id, right.id, onAnswer, onUndo, canUndo]);
+  }, [pair, left.id, right.id, onAnswer, onUndo, canUndo, pending]);
 
   return (
     <section className="pair-choice" aria-labelledby="comparison-question">
@@ -226,6 +276,7 @@ function PairChoice({
       <div className="matchup">
         <button
           className="film-choice"
+          disabled={pending}
           onClick={() => onAnswer(pair, left.id, right.id, "left")}
           aria-label={`Choose ${left.title}`}
         >
@@ -247,6 +298,7 @@ function PairChoice({
         <button
           className="film-choice"
           onClick={() => onAnswer(pair, left.id, right.id, "right")}
+          disabled={pending}
           aria-label={`Choose ${right.title}`}
         >
           <Poster film={right} />
@@ -267,13 +319,14 @@ function PairChoice({
       <div className="comparison-controls">
         <button
           className="text-button undo-button"
-          disabled={!canUndo}
+          disabled={pending || !canUndo}
           onClick={onUndo}
         >
           <RotateCcw size={16} /> Undo <kbd>Z</kbd>
         </button>
         <button
           className="button secondary tie-button"
+          disabled={pending}
           onClick={() => onAnswer(pair, left.id, right.id, "tie")}
         >
           <Equal size={18} /> Too close to call <kbd>T</kbd>
@@ -292,11 +345,13 @@ function Ranking({
   complete,
   onUndo,
   onDelete,
+  pending,
 }: {
   competition: Competition;
   complete: boolean;
-  onUndo: () => void;
-  onDelete: () => void;
+  onUndo: () => Promise<void>;
+  onDelete: () => Promise<void>;
+  pending: boolean;
 }) {
   const ranked = useMemo(() => rankFilms(competition), [competition]);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -318,6 +373,7 @@ function Ranking({
         </div>
         <button
           className="button secondary"
+          disabled={pending}
           onClick={() =>
             downloadArchive([competition], `pairwise-${competition.id}.json`)
           }
@@ -332,7 +388,13 @@ function Ranking({
             This ranking is provisional. More choices will give the model a
             clearer picture.
           </p>
-          <a href={`#/competition/${competition.id}/compare`}>
+          <a
+            href={`#/competition/${competition.id}/compare`}
+            aria-disabled={pending}
+            onClick={(event) => {
+              if (pending) event.preventDefault();
+            }}
+          >
             Continue comparing <ArrowRight size={16} />
           </a>
         </div>
@@ -425,15 +487,22 @@ function Ranking({
         </div>
       </div>
       <div className="ranking-actions">
-        <a className="button primary" href="#/">
+        <a
+          className="button primary"
+          href="#/"
+          aria-disabled={pending}
+          onClick={(event) => {
+            if (pending) event.preventDefault();
+          }}
+        >
           Back to your competitions <ArrowRight size={16} />
         </a>
         <button
           className="text-button"
-          disabled={!competition.comparisons.length}
+          disabled={pending || !competition.comparisons.length}
           onClick={onUndo}
         >
-          <RotateCcw size={15} /> Undo last choice
+          <RotateCcw size={15} /> {pending ? "Saving…" : "Undo last choice"}
         </button>
       </div>
       <section className="history-section">
@@ -452,8 +521,9 @@ function Ranking({
           <>
             <p>
               The export includes film metadata, the initial order, algorithm
-              version, timestamps, and each displayed pair and outcome.
-              {" "}Retracted answers stay in the export, but do not affect the ranking.
+              version, timestamps, and each displayed pair and outcome.{" "}
+              Retracted answers stay in the export, but do not affect the
+              ranking.
             </p>
             <ol className="history-list">
               {competition.comparisons.map((comparison, index) => (
@@ -479,8 +549,8 @@ function Ranking({
         )}
       </section>
       <div className="danger-row">
-        <button className="text-button" onClick={onDelete}>
-          <Trash2 size={14} /> Delete competition
+        <button className="text-button" disabled={pending} onClick={onDelete}>
+          <Trash2 size={14} /> {pending ? "Saving…" : "Delete competition"}
         </button>
         <span>Export a backup first if you want to keep the history.</span>
       </div>

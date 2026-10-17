@@ -1,7 +1,7 @@
 # Pairwise
 
 A React app for personal movie rankings, with a small Express server for TMDB movie search.
-Competitions and comparison histories still stay in browser storage. There is no database or user authentication yet.
+Competitions and comparison histories stay in IndexedDB in your browser. There is no server-side database or user authentication yet.
 
 ## Run
 
@@ -124,7 +124,23 @@ Close-call labels are heuristics, not statistical confidence intervals. The app 
 
 ## Data and replay
 
-The browser saves each choice synchronously in `localStorage` under `pairwise.competitions.v1`. A failed save leaves the last saved state unchanged and shows an error.
+The browser saves competitions in an IndexedDB database named `pairwise`.
+Each write uses a transaction. The interface advances only after the transaction commits.
+A failed save leaves the last committed state unchanged and shows an error.
+
+The database has three object stores:
+
+| Store | Key | Data |
+| --- | --- | --- |
+| `competitions` | Competition ID | Name, question, initial order, timestamps, algorithm, and storage revision |
+| `films` | Competition ID + film ID | Film metadata and its position in that competition |
+| `comparisons` | Competition ID + comparison ID | Each answer, its order, and active or retracted state |
+
+Films belong to a competition. A metadata change cannot alter another competition's saved film details.
+An update or delete checks the stored revision. A stale browser tab cannot overwrite a newer save.
+Imports add missing competitions in one transaction. Deletes remove the competition and its child records in one transaction.
+
+### Export and replay
 
 Version 1 JSON exports contain:
 
@@ -138,7 +154,8 @@ An alternate ranking model can consume the active comparisons without repeating 
 
 Imports check the data structure and replay the declared scheduler before saving. Imports add missing competition IDs and leave existing IDs unchanged. They do not merge or overwrite a competition.
 
-Data stays in this browser. There is no cloud sync. Clearing site data or using private browsing can delete competitions. Export backups regularly. An unreadable store remains untouched until you explicitly reset it.
+Data stays in this browser. There is no cloud sync. Clearing site data or using private browsing can delete competitions.
+Export backups regularly. Browser storage errors never trigger an automatic reset.
 
 ## Movie search
 
@@ -159,4 +176,4 @@ npm test
 npm run build
 ```
 
-The regression suite covers the ranking engine, archive integrity, API input boundaries, TMDB responses and failures, credential redaction, and static-file serving.
+The regression suite covers the ranking engine, archive integrity, IndexedDB transactions, API errors, credential redaction, and static-file serving.

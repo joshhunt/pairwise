@@ -16,25 +16,50 @@ import type { Competition, Film } from "./types";
 import { Brand, Footer, MethodNotes, Poster, SAMPLE_FILMS } from "./components";
 import { getSchedule } from "./engine";
 import {
+  createCompetition,
+  deleteCompetition,
   downloadArchive,
-  downloadText,
+  importCompetitions,
   parseArchive,
   readCompetitions,
-  saveCompetitions,
   shuffledIds,
-  STORAGE_KEY,
+  StorageConflictError,
+  subscribeToStorage,
+  updateCompetition,
+  type CompetitionSnapshot,
 } from "./storage";
 import CreateCompetition from "./CreateCompetition";
 import CompetitionView from "./CompetitionView";
 
 export default function App() {
-  const [initial] = useState(readCompetitions);
-  const [competitions, setCompetitions] = useState(initial.competitions);
-  const [loadError, setLoadError] = useState(initial.error);
+  const [snapshots, setSnapshots] = useState<CompetitionSnapshot[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [pending, setPending] = useState(false);
   const [route, setRoute] = useState(location.hash.slice(1) || "/");
   const importRef = useRef<HTMLInputElement>(null);
+  const pendingRef = useRef(false);
+  const refreshSequence = useRef(0);
+  const competitions = snapshots.map(({ competition }) => competition);
+
+  async function refresh() {
+    const sequence = ++refreshSequence.current;
+    try {
+      const next = await readCompetitions();
+      if (sequence !== refreshSequence.current) return;
+      setSnapshots(next);
+      setLoadError("");
+    } catch {
+      if (sequence !== refreshSequence.current) return;
+      setLoadError(
+        "Your saved competitions could not be loaded. Your saved data has not been reset. Retry loading.",
+      );
+    } finally {
+      if (sequence === refreshSequence.current) setLoading(false);
+    }
+  }
 
   useEffect(() => {
     const navigate = () => {
@@ -43,41 +68,47 @@ export default function App() {
       setError("");
       setNotice("");
     };
-    const synchronize = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY && event.key !== null) return;
-      const next = readCompetitions();
-      setCompetitions(next.competitions);
-      setLoadError(next.error);
-    };
+    const synchronize = () => void refresh();
     window.addEventListener("hashchange", navigate);
-    window.addEventListener("storage", synchronize);
+    window.addEventListener("focus", synchronize);
+    const unsubscribe = subscribeToStorage(synchronize);
+    void refresh();
     return () => {
+      ++refreshSequence.current;
       window.removeEventListener("hashchange", navigate);
-      window.removeEventListener("storage", synchronize);
+      window.removeEventListener("focus", synchronize);
+      unsubscribe();
     };
   }, []);
 
-  function persist(next: Competition[]) {
-    if (loadError) {
+  function beginWrite() {
+    if (pendingRef.current || loading || loadError) return false;
+    pendingRef.current = true;
+    setPending(true);
+    setError("");
+    setNotice("");
+    return true;
+  }
+
+  function endWrite() {
+    pendingRef.current = false;
+    setPending(false);
+  }
+
+  function reportWriteError(cause: unknown) {
+    if (cause instanceof StorageConflictError) {
       setError(
-        "Download and reset the unreadable browser data before you continue.",
+        "This competition changed in another tab. Your unsaved choice was not applied. Review the latest saved data before trying again.",
       );
-      return false;
-    }
-    try {
-      saveCompetitions(next);
-      setCompetitions(next);
-      setError("");
-      return true;
-    } catch {
+    } else {
       setError(
         "Your browser could not save this change. Free some storage or allow site storage, then try again. Your last saved answer is unchanged.",
       );
-      return false;
     }
   }
 
-  function create(name: string, question: string, films: Film[]) {
+  async function create(name: string, question: string, films: Film[]) {
+    if (!beginWrite()) return false;
     const now = new Date().toISOString();
     const competition: Competition = {
       id: crypto.randomUUID(),
@@ -90,43 +121,97 @@ export default function App() {
       updatedAt: now,
       algorithm: "merge-sort-checks-v1",
     };
-    if (persist([competition, ...competitions]))
+    try {
+      await createCompetition(competition);
+      await refresh();
       location.hash = `/competition/${competition.id}/compare`;
+      return true;
+    } catch (cause) {
+      reportWriteError(cause);
+      await refresh();
+      return false;
+    } finally {
+      endWrite();
+    }
   }
 
-  function update(competition: Competition) {
-    return persist(
-      competitions.map((item) =>
-        item.id === competition.id ? competition : item,
-      ),
-    );
+  async function update(competition: Competition, revision: number) {
+    if (!beginWrite()) return false;
+    try {
+      await updateCompetition(competition, revision);
+      await refresh();
+      return true;
+    } catch (cause) {
+      await refresh();
+      reportWriteError(cause);
+      return false;
+    } finally {
+      endWrite();
+    }
+  }
+
+  async function remove(id: string, revision: number) {
+    if (!beginWrite()) return false;
+    try {
+      await deleteCompetition(id, revision);
+      await refresh();
+      location.hash = "/";
+      return true;
+    } catch (cause) {
+      await refresh();
+      reportWriteError(cause);
+      return false;
+    } finally {
+      endWrite();
+    }
   }
 
   async function importFile(file: File) {
+    if (!beginWrite()) return;
     try {
-      const incoming = parseArchive(JSON.parse(await file.text()));
-      const existingIds = new Set(competitions.map((item) => item.id));
-      const additions = incoming.filter((item) => !existingIds.has(item.id));
-      if (persist([...additions, ...competitions]))
-        setNotice(
-          `Imported ${additions.length} ${additions.length === 1 ? "competition" : "competitions"}. ${incoming.length - additions.length} existing competitions left unchanged.`,
+      let incoming: Competition[];
+      try {
+        incoming = parseArchive(JSON.parse(await file.text()));
+      } catch {
+        setError(
+          "This file is not a valid Pairwise export. No saved data changed.",
         );
-    } catch {
-      setError(
-        "This file is not a valid Pairwise export. No saved data changed.",
-      );
+        return;
+      }
+      try {
+        const result = await importCompetitions(incoming);
+        await refresh();
+        setNotice(
+          `Imported ${result.added} ${result.added === 1 ? "competition" : "competitions"}. ${result.skipped} existing competitions left unchanged.`,
+        );
+      } catch (cause) {
+        await refresh();
+        reportWriteError(cause);
+      }
+    } finally {
+      endWrite();
     }
   }
 
   const segments = route.split("/");
-  const selected =
+  const selectedSnapshot =
     segments[1] === "competition"
-      ? competitions.find((item) => item.id === segments[2])
+      ? snapshots.find(({ competition }) => competition.id === segments[2])
       : undefined;
+  const selected = selectedSnapshot?.competition;
   const home = route === "/" || route === "/#method";
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      onClickCapture={(event) => {
+        if (
+          pendingRef.current &&
+          (event.target as Element).closest('a[href^="#/"]')
+        )
+          event.preventDefault();
+      }}
+    >
       <header className="site-header page-width">
         <Brand />
         <nav aria-label="Main navigation">
@@ -141,42 +226,17 @@ export default function App() {
       </header>
       {(error || loadError) && (
         <div className="page-width error-banner" role="alert">
-          <span>{loadError || error}</span>
+          <span>{error || loadError}</span>
           {loadError ? (
             <div>
               <button
                 onClick={() => {
-                  try {
-                    downloadText(
-                      localStorage.getItem(STORAGE_KEY) || "",
-                      "pairwise-recovery.json",
-                    );
-                  } catch {
-                    setError("Browser storage is unavailable.");
-                  }
+                  setError("");
+                  setLoading(true);
+                  void refresh();
                 }}
               >
-                Download raw backup
-              </button>
-              <button
-                onClick={() => {
-                  if (
-                    confirm(
-                      "Reset unreadable Pairwise data on this device? Download a backup first.",
-                    )
-                  ) {
-                    try {
-                      localStorage.removeItem(STORAGE_KEY);
-                      setLoadError("");
-                      setCompetitions([]);
-                      setError("");
-                    } catch {
-                      setError("Browser storage is unavailable.");
-                    }
-                  }
-                }}
-              >
-                Reset browser data
+                Retry loading
               </button>
             </div>
           ) : (
@@ -193,7 +253,21 @@ export default function App() {
           <button onClick={() => setNotice("")}>Dismiss</button>
         </div>
       )}
-      {home ? (
+      {loading || loadError ? (
+        <main className="page-width missing-page" role="status">
+          <Clapperboard size={40} />
+          <h1>
+            {loading
+              ? "Loading your competitions…"
+              : "Unable to load competitions."}
+          </h1>
+          <p>
+            {loading
+              ? "Your saved films and choices are being loaded from this browser."
+              : "Your saved data has not been reset. Retry loading."}
+          </p>
+        </main>
+      ) : home ? (
         <main className="page-width home-page">
           <section className="hero">
             <div className="hero-copy">
@@ -257,13 +331,14 @@ export default function App() {
               <div className="library-actions">
                 <button
                   className="text-button"
+                  disabled={pending}
                   onClick={() => importRef.current?.click()}
                 >
                   <Upload size={15} /> Import
                 </button>
                 <button
                   className="text-button"
-                  disabled={!competitions.length}
+                  disabled={pending || !competitions.length}
                   onClick={() => downloadArchive(competitions)}
                 >
                   <ArrowDownToLine size={15} /> Export all
@@ -274,6 +349,7 @@ export default function App() {
               className="sr-only"
               ref={importRef}
               type="file"
+              disabled={pending}
               accept="application/json,.json"
               aria-label="Import competitions"
               onChange={(event) => {
@@ -312,15 +388,16 @@ export default function App() {
                 </div>
                 <button
                   className="button secondary"
+                  disabled={pending}
                   onClick={() =>
-                    create(
+                    void create(
                       "A few modern favorites",
                       "Which film do you prefer?",
                       SAMPLE_FILMS,
                     )
                   }
                 >
-                  Try 6 films <ArrowRight size={16} />
+                  {pending ? "Saving…" : "Try 6 films"} <ArrowRight size={16} />
                 </button>
               </div>
             )}
@@ -332,22 +409,26 @@ export default function App() {
           <MethodNotes />
         </main>
       ) : route === "/new" ? (
-        <CreateCompetition onCreate={create} />
-      ) : selected ? (
+        <CreateCompetition onCreate={create} pending={pending} />
+      ) : selected && selectedSnapshot ? (
         <CompetitionView
           key={selected.id}
           competition={selected}
           view={segments[3] === "ranking" ? "ranking" : "compare"}
-          onUpdate={update}
-          onDelete={() => {
+          onUpdate={(competition) =>
+            update(competition, selectedSnapshot.revision)
+          }
+          onDelete={async () => {
             if (
+              !pendingRef.current &&
               confirm(
                 `Delete “${selected.name}” and its comparison history? This cannot be undone.`,
-              ) &&
-              persist(competitions.filter((item) => item.id !== selected.id))
+              )
             )
-              location.hash = "/";
+              await remove(selected.id, selectedSnapshot.revision);
           }}
+          pending={pending}
+          saveError={Boolean(error)}
         />
       ) : (
         <main className="page-width missing-page">

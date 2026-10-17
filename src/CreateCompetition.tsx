@@ -16,8 +16,10 @@ import { MOVIE_SOURCE_LABEL, MOVIE_SOURCE_URL, searchMovies } from "./movies";
 
 export default function CreateCompetition({
   onCreate,
+  pending,
 }: {
-  onCreate: (name: string, question: string, films: Film[]) => void;
+  onCreate: (name: string, question: string, films: Film[]) => Promise<boolean>;
+  pending: boolean;
 }) {
   const [name, setName] = useState("");
   const [question, setQuestion] = useState("Which film do you prefer?");
@@ -30,6 +32,7 @@ export default function CreateCompetition({
   const [paste, setPaste] = useState("");
   const [message, setMessage] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const submitting = useRef(false);
 
   useEffect(() => {
     setResults([]);
@@ -106,6 +109,16 @@ export default function CreateCompetition({
       `${additions.length} ${additions.length === 1 ? "film" : "films"} added. Duplicate entries were skipped.`,
     );
     setPaste("");
+  }
+  async function submit() {
+    if (submitting.current || pending || !name.trim() || films.length < 2)
+      return;
+    submitting.current = true;
+    try {
+      await onCreate(name.trim(), question, films);
+    } finally {
+      submitting.current = false;
+    }
   }
 
   const maxQuestions =
@@ -332,10 +345,10 @@ export default function CreateCompetition({
             )}
             <button
               className="button primary full-width"
-              disabled={!name.trim() || films.length < 2}
-              onClick={() => onCreate(name.trim(), question, films)}
+              disabled={pending || !name.trim() || films.length < 2}
+              onClick={() => void submit()}
             >
-              Let’s compare <ArrowRight size={17} />
+              {pending ? "Saving…" : "Let’s compare"} <ArrowRight size={17} />
             </button>
             <small>Your progress saves after every choice.</small>
           </div>
