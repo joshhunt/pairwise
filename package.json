@@ -4,22 +4,28 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
-    "build": "tsc -b && vite build",
-    "preview": "vite preview --host 127.0.0.1",
+    "dev": "concurrently --kill-others --names server,web \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "tsx watch --env-file-if-exists=.env server/index.ts",
+    "dev:web": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "build": "tsc -b && tsc -p tsconfig.server.json && vite build",
+    "start": "node --env-file-if-exists=.env dist-server/server/index.js",
     "test": "vitest run"
   },
   "dependencies": {
+    "express": "^5.3.0",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "zod": "^3.24.0"
   },
   "devDependencies": {
+    "@types/express": "^5.0.6",
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^10.0.6",
+    "tsx": "^4.23.15",
     "typescript": "~5.7.2",
     "vite": "^6.0.5",
     "vitest": "^3.0.0"

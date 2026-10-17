@@ -1,24 +1,62 @@
 # Pairwise
 
-A frontend-only React app for personal movie rankings. No account, backend, or API key is required.
+A React app for personal movie rankings, with a small Express server for TMDB movie search.
+Competitions and comparison histories still stay in browser storage. There is no database or user authentication yet.
 
 ## Run
 
-Requires Node.js 22 or later.
+Requires Node.js 22.9 or later.
 
 ```sh
 npm install
+cp .env.example .env
+```
+
+Set `TMDB_READ_ACCESS_TOKEN` in `.env` with the credential described below. Then start both development servers:
+
+```sh
 npm run dev
 ```
 
-Open the URL from Vite. For a production build:
+Open `http://localhost:5173`. Vite forwards `/api` and `/healthz` to the backend on port 8080.
+`PORT` changes the backend port and the development proxy target. `HOST` controls the backend listen address.
+Local environment values load from `.env`. They do not enter the frontend bundle.
+
+For production:
 
 ```sh
 npm run build
-npm run preview
+npm start
 ```
 
-Deploy `dist/` to a static host. Hash-based routes do not require server rewrites.
+Open `http://localhost:8080`. Express serves the built frontend and API from the same origin.
+The frontend uses hash-based routes. A static-only host is no longer sufficient for movie search.
+
+## TMDB credential setup
+
+1. Create an account at [TMDB](https://www.themoviedb.org/).
+2. Open [Settings → API](https://www.themoviedb.org/settings/api).
+3. Register a developer application for non-commercial use and complete the application form.
+4. Copy **API Read Access Token** from the API settings page.
+5. Paste the raw token into `.env`:
+
+```dotenv
+TMDB_READ_ACCESS_TOKEN=your_api_read_access_token
+PORT=8080
+HOST=0.0.0.0
+```
+
+Use the long API Read Access Token, not the shorter v3 API key or a user-session token.
+Do not include quotes or the `Bearer ` prefix in the value. The server adds the authorization header.
+Do not use a `VITE_` variable, put the token in a Docker build argument, or commit `.env`.
+
+The server calls TMDB's v3 `/search/movie` endpoint with application-level Bearer authentication.
+No TMDB login or user-session authorization is required for people who use the app.
+TMDB developer access is free for non-commercial use with the required attribution. Commercial use requires a separate agreement.
+See [TMDB authentication](https://developer.themoviedb.org/docs/authentication-application) and [usage requirements](https://developer.themoviedb.org/docs/faq).
+
+Without a token, the app, manual film entry, and existing competitions work. Movie search shows a configuration error.
+The search endpoint has no user authentication. A publicly reachable server can consume your TMDB quota even though it hides the token.
 
 ## Docker
 
@@ -26,11 +64,12 @@ Build and run the production image:
 
 ```sh
 docker build -t pairwise:local .
-docker run --rm -p 8080:8080 pairwise:local
+docker run --rm --env-file .env -p 8080:8080 pairwise:local
 ```
 
-Open `http://localhost:8080`. The image builds the app with Node.js, then serves the static files with non-root nginx.
-The runtime listens on port 8080 and includes an HTTP health check. It does not need a volume or API keys.
+Open `http://localhost:8080`. The image builds the frontend and server with Node.js, then runs Express as the non-root `node` user.
+The runtime listens on port 8080 and includes an HTTP health check at `/healthz`.
+Supply `TMDB_READ_ACCESS_TOKEN` at container startup. The image and GitHub Actions build do not need the token.
 
 Use HTTPS outside localhost. The app uses browser APIs that require a secure context.
 Competition data stays in the browser, not the container. A new hostname or port uses a separate browser store.
@@ -52,7 +91,7 @@ Repository or organization policies must permit package publication.
 After the workflow publishes an image, replace `owner/repository` with the lowercase repository path:
 
 ```sh
-docker run --rm -p 8080:8080 ghcr.io/owner/repository:latest
+docker run --rm --env-file .env -p 8080:8080 ghcr.io/owner/repository:latest
 ```
 
 New packages are private by default. To allow unauthenticated pulls, change the package visibility to public in GitHub.
@@ -103,9 +142,13 @@ Data stays in this browser. There is no cloud sync. Clearing site data or using 
 
 ## Movie search
 
-Search calls the public [Wikidata API](https://www.wikidata.org/w/api.php) for film metadata and the [Wikipedia API](https://en.wikipedia.org/w/api.php) for artwork. Both support browser requests without a key.
+The frontend calls the same-origin `/api/movies/search?q=...` endpoint.
+The server calls [TMDB movie search](https://developer.themoviedb.org/reference/search-movie) with its server-only token.
+Results include stable TMDB IDs, release years, and poster URLs when available. Existing saved film IDs and metadata remain unchanged.
 
-Search needs a network connection. Wikimedia can rate-limit requests, and metadata coverage varies. Artwork is often a theatrical poster, but it is not guaranteed. Missing or failed artwork uses a placeholder. Manual entry does not require a network connection after the app loads.
+Search needs a network connection. Missing credentials, rejected credentials, rate limits, and upstream failures produce explicit errors.
+Missing or failed posters use a placeholder. Manual entry does not need a network connection after the app loads.
+The app includes TMDB credits and the required attribution notice.
 
 The optional six-film sample uses poster images hosted by [TMDB](https://www.themoviedb.org/). It contains no fabricated comparisons or rankings. Fonts load from Google Fonts, with local fallbacks.
 
@@ -116,4 +159,4 @@ npm test
 npm run build
 ```
 
-The regression suite covers scheduler replay, orientation, ties, undo, the 20-film bound, consistency checks, score fitting, cycle detection, and archive integrity.
+The regression suite covers the ranking engine, archive integrity, API input boundaries, TMDB responses and failures, credential redaction, and static-file serving.

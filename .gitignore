@@ -1,5 +1,9 @@
 node_modules/
 dist/
+dist-server/
 *.tsbuildinfo
 .playwright-cli/
 .DS_Store
+.env
+.env.*
+!.env.example

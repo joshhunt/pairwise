@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import type { Film } from "./types";
 import { Poster } from "./components";
-import { MOVIE_SOURCE_LABEL, searchMovies } from "./movies";
+import { MOVIE_SOURCE_LABEL, MOVIE_SOURCE_URL, searchMovies } from "./movies";
 
 export default function CreateCompetition({
   onCreate,
@@ -188,13 +188,17 @@ export default function CreateCompetition({
                     autoComplete="off"
                     placeholder="Search for a film…"
                     value={query}
+                    maxLength={200}
                     onChange={(event) => setQuery(event.target.value)}
                   />
                   {busy && <LoaderCircle className="spinner" size={18} />}
                 </div>
                 <p className="field-hint">
-                  Movie data from {MOVIE_SOURCE_LABEL}. Cannot find it? Use
-                  Paste a list for manual entry.
+                  Movie data from{" "}
+                  <a href={MOVIE_SOURCE_URL} target="_blank" rel="noreferrer">
+                    {MOVIE_SOURCE_LABEL}
+                  </a>
+                  . Cannot find it? Use Paste a list for manual entry.
                 </p>
                 <div
                   className="search-results"
@@ -203,7 +207,7 @@ export default function CreateCompetition({
                 >
                   {searchError && (
                     <p className="inline-error" role="alert">
-                      {searchError}
+                      {searchError} You can still add films with Paste a list.
                     </p>
                   )}
                   {!busy &&
@@ -234,11 +238,7 @@ export default function CreateCompetition({
                         <Poster film={film} />
                         <span>
                           <strong>{film.title}</strong>
-                          <small>
-                            {[film.year, film.director]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </small>
+                          <small>{film.year || "Year not set"}</small>
                         </span>
                         {added ? <Check size={18} /> : <Plus size={18} />}
                       </button>
@@ -324,7 +324,8 @@ export default function CreateCompetition({
               <p>
                 Up to{" "}
                 <strong>
-                  {maxQuestions} {maxQuestions === 1 ? "comparison" : "comparisons"}
+                  {maxQuestions}{" "}
+                  {maxQuestions === 1 ? "comparison" : "comparisons"}
                 </strong>{" "}
                 · Pause at any time
               </p>

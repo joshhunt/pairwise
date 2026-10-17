@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowUpRight, Film as FilmIcon, Layers2 } from "lucide-react";
 import type { Film } from "./types";
+import { MOVIE_SOURCE_URL } from "./movies";
 
 export const SAMPLE_FILMS: Film[] = [
   {
@@ -142,25 +143,41 @@ export function MethodNotes() {
 
 export function Footer() {
   return (
-    <footer className="site-footer">
-      <span>Good films. Difficult choices.</span>
-      <span>
-        <span className="privacy-dot" /> Stored on this device. Yours to export.
-      </span>
-      <a
-        href="#/#method"
-        onClick={() =>
-          setTimeout(
-            () =>
-              document
-                .getElementById("method")
-                ?.scrollIntoView({ behavior: "smooth" }),
-            50,
-          )
-        }
-      >
-        The method <ArrowUpRight size={13} />
-      </a>
+    <footer>
+      <div className="tmdb-credits">
+        <div>
+          <h2>Movie data &amp; credits</h2>
+          <p>Movie data and posters from TMDB.</p>
+        </div>
+        <a href={MOVIE_SOURCE_URL} target="_blank" rel="noreferrer">
+          <img src="/tmdb-logo.svg" alt="The Movie Database (TMDB)" />
+        </a>
+        <p>
+          This product uses the TMDB API but is not endorsed or certified by
+          TMDB.
+        </p>
+      </div>
+      <div className="site-footer">
+        <span>Good films. Difficult choices.</span>
+        <span>
+          <span className="privacy-dot" /> Stored on this device. Yours to
+          export.
+        </span>
+        <a
+          href="#/#method"
+          onClick={() =>
+            setTimeout(
+              () =>
+                document
+                  .getElementById("method")
+                  ?.scrollIntoView({ behavior: "smooth" }),
+              50,
+            )
+          }
+        >
+          The method <ArrowUpRight size={13} />
+        </a>
+      </div>
     </footer>
   );
 }

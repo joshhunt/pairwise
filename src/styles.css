@@ -481,6 +481,30 @@ a svg {
   line-height: 1.8;
   max-width: 330px;
 }
+.tmdb-credits {
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.3fr);
+  align-items: center;
+  gap: 24px;
+  padding: 23px 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.tmdb-credits h2 {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+.tmdb-credits a {
+  display: block;
+}
+.tmdb-credits img {
+  display: block;
+  width: 94px;
+  height: auto;
+}
 .site-footer {
   border-top: 1px solid var(--line);
   display: flex;
@@ -742,6 +766,10 @@ select {
   line-height: 1.8;
   color: #8b9082;
   margin-top: 9px;
+}
+.field-hint a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .tabs {
   display: flex;
@@ -2214,6 +2242,13 @@ kbd {
   .method-steps p {
     font-size: 11px;
     max-width: 290px;
+  }
+  .tmdb-credits {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px 20px;
+  }
+  .tmdb-credits > p {
+    grid-column: 1 / -1;
   }
   .site-footer {
     flex-wrap: wrap;
