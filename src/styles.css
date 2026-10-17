@@ -1316,6 +1316,9 @@ kbd {
 .ranking-header-actions > .button {
   font-size: 11px;
 }
+.button.delete-button {
+  color: #99422f;
+}
 .question-banner {
   display: flex;
   align-items: center;
@@ -1578,21 +1581,6 @@ kbd {
   font-size: 9px;
   color: #99a18c;
   margin-top: 4px;
-}
-.danger-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 20px;
-  gap: 20px;
-}
-.danger-row .text-button {
-  color: #a58d7b;
-  font-size: 10px;
-}
-.danger-row > span {
-  font-size: 9px;
-  color: #a2a893;
 }
 .provisional-note {
   display: flex;
@@ -2782,18 +2770,6 @@ kbd {
   .history-list small {
     font-size: 8px;
     line-height: 1.8;
-  }
-  .danger-row {
-    display: block;
-    margin-top: 16px;
-  }
-  .danger-row > span {
-    display: block;
-    font-size: 8px;
-    margin-top: 4px;
-  }
-  .danger-row .text-button {
-    font-size: 9px;
   }
   .provisional-note {
     padding: 14px;

@@ -405,6 +405,14 @@ function Ranking({
           >
             <ArrowDownToLine size={16} /> Export results
           </button>
+          <button
+            className="button secondary delete-button"
+            aria-label={`Delete ${competition.name}`}
+            disabled={pending}
+            onClick={onDelete}
+          >
+            <Trash2 size={16} /> Delete
+          </button>
         </div>
       </div>
       {!complete && (
@@ -576,12 +584,6 @@ function Ranking({
           </>
         )}
       </section>
-      <div className="danger-row">
-        <button className="text-button" disabled={pending} onClick={onDelete}>
-          <Trash2 size={14} /> {pending ? "Saving…" : "Delete competition"}
-        </button>
-        <span>Export a backup first if you want to keep the history.</span>
-      </div>
     </>
   );
 }

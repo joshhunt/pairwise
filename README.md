@@ -113,6 +113,12 @@ For a private package, authenticate with `docker login ghcr.io` and a token with
 
 Desktop shortcuts: left/right arrows choose a film, `T` records a tie, and `Z` undoes the last choice.
 
+### Delete a ranking
+
+Export a backup first if you want to keep the history.
+Choose **Delete** beside **Export results** on a final or provisional ranking.
+Confirm to remove the competition, its films, and comparison history. Deletion cannot be undone.
+
 ### Add films to an existing competition
 
 Choose **Add films** from a competition's comparison screen or ranking.
