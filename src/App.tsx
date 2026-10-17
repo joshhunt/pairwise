@@ -15,6 +15,7 @@ import {
 import type { Competition, Film } from "./types";
 import { Brand, Footer, MethodNotes, Poster, SAMPLE_FILMS } from "./components";
 import { appendFilms, getSchedule } from "./engine";
+import { createId } from "./id";
 import {
   createCompetition,
   deleteCompetition,
@@ -109,19 +110,19 @@ export default function App() {
 
   async function create(name: string, question: string, films: Film[]) {
     if (!beginWrite()) return false;
-    const now = new Date().toISOString();
-    const competition: Competition = {
-      id: crypto.randomUUID(),
-      name,
-      question,
-      films,
-      initialOrder: shuffledIds(films),
-      comparisons: [],
-      createdAt: now,
-      updatedAt: now,
-      algorithm: "merge-sort-checks-v1",
-    };
     try {
+      const now = new Date().toISOString();
+      const competition: Competition = {
+        id: createId(),
+        name,
+        question,
+        films,
+        initialOrder: shuffledIds(films),
+        comparisons: [],
+        createdAt: now,
+        updatedAt: now,
+        algorithm: "merge-sort-checks-v1",
+      };
       await createCompetition(competition);
       await refresh();
       location.hash = `/competition/${competition.id}/compare`;

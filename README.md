@@ -76,8 +76,9 @@ Open `http://localhost:8080`. The image builds the frontend and server with Node
 The runtime listens on port 8080 and includes an HTTP health check at `/healthz`.
 Supply `TMDB_READ_ACCESS_TOKEN` at container startup. The image and GitHub Actions build do not need the token.
 
-Use HTTPS outside localhost. The app uses browser APIs that require a secure context.
-Competition data stays in the browser, not the container. A new hostname or port uses a separate browser store.
+Local-network access works over HTTP, for example `http://10.0.0.23:8080`. IDs use `crypto.getRandomValues`, which does not require HTTPS.
+Use HTTPS for public deployments to protect traffic.
+Competition data stays in the browser, not the container. A new protocol, hostname, or port uses a separate browser store.
 Export and import a backup to move competitions between origins.
 
 ## Container publication

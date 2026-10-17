@@ -16,6 +16,7 @@ import {
   parseLetterboxdExport,
 } from "./letterboxd";
 import type { Competition, Film } from "./types";
+import { createId } from "./id";
 import { Poster } from "./components";
 import {
   matchMovie,
@@ -338,7 +339,7 @@ export default function CreateCompetition(props: Props) {
       )
         continue;
       additions.push({
-        id: crypto.randomUUID(),
+        id: createId(),
         title,
         year,
         source: "manual",

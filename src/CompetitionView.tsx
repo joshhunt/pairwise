@@ -17,6 +17,7 @@ import type { Competition, Film, Outcome, Pair, RankedFilm } from "./types";
 import type { ReplayAlgorithm, ReplayRankedFilm } from "./replay";
 import { Poster } from "./components";
 import { getSchedule, rankFilms } from "./engine";
+import { createId } from "./id";
 import { downloadArchive } from "./storage";
 
 export default function CompetitionView({
@@ -88,7 +89,7 @@ export default function CompetitionView({
           comparisons: [
             ...competition.comparisons,
             {
-              id: crypto.randomUUID(),
+              id: createId(),
               leftId,
               rightId,
               outcome,
