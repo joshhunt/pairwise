@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-FROM --platform=$BUILDPLATFORM node:22-alpine AS build
+ARG NODE_VERSION=24.22.0
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -7,12 +8,12 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:22-alpine AS production-dependencies
+FROM node:${NODE_VERSION}-alpine AS production-dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-FROM node:22-alpine AS runtime
+FROM node:${NODE_VERSION}-alpine AS runtime
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=8080

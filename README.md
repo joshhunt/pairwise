@@ -5,7 +5,8 @@ Competitions and comparison histories stay in IndexedDB in your browser. There i
 
 ## Run
 
-Requires Node.js 22.9 or later.
+Use Node.js 24 LTS. `.node-version` pins the current version to 24.22.0.
+Select this version with your Node version manager before installing dependencies.
 
 ```sh
 npm install
