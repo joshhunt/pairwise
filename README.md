@@ -20,6 +20,44 @@ npm run preview
 
 Deploy `dist/` to a static host. Hash-based routes do not require server rewrites.
 
+## Docker
+
+Build and run the production image:
+
+```sh
+docker build -t pairwise:local .
+docker run --rm -p 8080:8080 pairwise:local
+```
+
+Open `http://localhost:8080`. The image builds the app with Node.js, then serves the static files with non-root nginx.
+The runtime listens on port 8080 and includes an HTTP health check. It does not need a volume or API keys.
+
+Use HTTPS outside localhost. The app uses browser APIs that require a secure context.
+Competition data stays in the browser, not the container. A new hostname or port uses a separate browser store.
+Export and import a backup to move competitions between origins.
+
+## Container publication
+
+`.github/workflows/container.yml` builds images for `linux/amd64` and `linux/arm64`.
+It publishes to GitHub Container Registry at `ghcr.io/<owner>/<repository>`, with the repository path in lowercase.
+
+- Pull requests and non-default branches build without publishing.
+- The default branch publishes `latest`, a branch tag, and a `sha-` tag.
+- Version tags such as `v1.2.3` publish `1.2.3`, `1.2`, and a `sha-` tag. They do not change `latest`.
+- Manual runs publish only from the default branch or a version tag.
+
+The workflow uses `GITHUB_TOKEN` with `contents: read` and `packages: write`. No registry secret or personal token is required.
+Repository or organization policies must permit package publication.
+
+After the workflow publishes an image, replace `owner/repository` with the lowercase repository path:
+
+```sh
+docker run --rm -p 8080:8080 ghcr.io/owner/repository:latest
+```
+
+New packages are private by default. To allow unauthenticated pulls, change the package visibility to public in GitHub.
+For a private package, authenticate with `docker login ghcr.io` and a token with `read:packages` access before you pull.
+
 ## Use
 
 1. Create a competition and choose a fixed comparison question.
