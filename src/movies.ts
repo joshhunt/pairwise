@@ -15,6 +15,7 @@ const filmSchema = z.object({
   source: z.literal("TMDB"),
 });
 const searchResponseSchema = z.object({ films: z.array(filmSchema).max(10) });
+const matchResponseSchema = z.object({ film: filmSchema.nullable() });
 const errorResponseSchema = z.object({ error: z.string().min(1) });
 
 export async function searchMovies(
@@ -59,4 +60,44 @@ export async function searchMovies(
     throw new Error("Movie search returned an invalid response.");
   }
   return parsed.data.films;
+}
+
+export async function matchMovie(
+  title: string,
+  year: string,
+  signal?: AbortSignal,
+): Promise<Film | null> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/movies/match?${new URLSearchParams({ title: title.trim(), year })}`,
+      { signal },
+    );
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Error("Movie matching is unavailable. Try again.");
+  }
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Error("Movie matching returned an invalid response. Try again.");
+  }
+
+  if (!response.ok) {
+    const parsed = errorResponseSchema.safeParse(body);
+    throw new Error(
+      parsed.success
+        ? parsed.data.error
+        : `Movie matching failed (HTTP ${response.status}). Try again.`,
+    );
+  }
+
+  const parsed = matchResponseSchema.safeParse(body);
+  if (!parsed.success) {
+    throw new Error("Movie matching returned an invalid response. Try again.");
+  }
+  return parsed.data.film;
 }

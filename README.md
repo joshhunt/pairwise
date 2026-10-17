@@ -1,6 +1,6 @@
 # Pairwise
 
-A React app for personal movie rankings, with a small Express server for TMDB movie search.
+A React app for personal movie rankings, with a small Express server for TMDB movie search and Letterboxd matching.
 Competitions and comparison histories stay in IndexedDB in your browser. There is no server-side database or user authentication yet.
 
 ## Run
@@ -52,11 +52,15 @@ Do not use a `VITE_` variable, put the token in a Docker build argument, or comm
 
 The server calls TMDB's v3 `/search/movie` endpoint with application-level Bearer authentication.
 No TMDB login or user-session authorization is required for people who use the app.
+
+`GET /api/movies/match?title=...&year=...` resolves a unique title-and-release-year match to TMDB metadata.
+Ambiguous matches return `film: null` instead of the first search result.
 TMDB developer access is free for non-commercial use with the required attribution. Commercial use requires a separate agreement.
 See [TMDB authentication](https://developer.themoviedb.org/docs/authentication-application) and [usage requirements](https://developer.themoviedb.org/docs/faq).
 
-Without a token, the app, manual film entry, and existing competitions work. Movie search shows a configuration error.
-The search endpoint has no user authentication. A publicly reachable server can consume your TMDB quota even though it hides the token.
+Without a token, the app, manual film entry, and existing competitions work.
+Movie search and Letterboxd matching show a configuration error.
+Search and matching have no user authentication. A publicly reachable server can consume your TMDB quota even though it hides the token.
 
 ## Docker
 
@@ -113,12 +117,18 @@ Desktop shortcuts: left/right arrows choose a film, `T` records a tie, and `Z` u
 1. Export your Letterboxd data as a ZIP file.
 2. On the create competition screen, choose **Letterboxd ZIP** and select the ZIP.
 3. Choose a **Release year** to preview watched films released in that year.
-4. Add the matching films to your shortlist, then create the competition.
+4. Add the films for that year to your shortlist.
+5. After TMDB matching finishes, create the competition.
 
 The importer reads only `watched.csv` and uses its `Year` column, not watch dates.
 It ignores ratings, reviews, diary entries, and watchlist files.
 
-The ZIP and full watched list stay in browser memory. They are not uploaded or saved.
+A unique title-and-release-year match supplies the TMDB ID, canonical title, year, and available poster.
+Unmatched or ambiguous films keep their Letterboxd details and appear in a review list.
+Matching errors leave the existing shortlist unchanged.
+
+The ZIP and full watched list stay in browser memory. The ZIP is not uploaded.
+Selected film titles and release years pass through the server to TMDB for matching.
 Leaving or reloading the create screen clears the import.
 Only films added to a created competition are saved.
 

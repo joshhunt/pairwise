@@ -30,10 +30,14 @@ async function start(options: AppOptions = {}) {
   return `http://127.0.0.1:${address.port}`;
 }
 
-function movies(results: unknown) {
-  return new Response(JSON.stringify({ results }), {
-    headers: { "content-type": "application/json" },
-  });
+function movies(results: unknown, totalPages?: number) {
+  return new Response(
+    JSON.stringify({
+      results,
+      ...(totalPages === undefined ? {} : { total_pages: totalPages }),
+    }),
+    { headers: { "content-type": "application/json" } },
+  );
 }
 
 describe("movie search HTTP API", () => {
@@ -237,5 +241,303 @@ describe("movie search HTTP API", () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+});
+
+describe("movie match HTTP API", () => {
+  it("returns a unique exact-year TMDB film with its canonical metadata and safe poster", async () => {
+    let requestedUrl: URL | undefined;
+    let authorized = false;
+    const base = await start({
+      tmdbToken: " private-token ",
+      fetchImpl: async (input, init) => {
+        requestedUrl = new URL(input.toString());
+        authorized =
+          new Headers(init?.headers).get("Authorization") ===
+          "Bearer private-token";
+        return movies(
+          [
+            {
+              id: 71,
+              title: "Matched Film",
+              release_date: "2008-06-12",
+              poster_path: "/matched.jpg",
+              adult: false,
+            },
+            { id: 72, title: "Matched Film", release_date: "2007-04-01" },
+            { id: 73, title: "Unrelated Film", release_date: "2008-01-01" },
+          ],
+          1,
+        );
+      },
+    });
+    const response = await fetch(
+      `${base}/api/movies/match?title=%20Matched%20Film%20&year=2008`,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      film: {
+        id: "tmdb:71",
+        title: "Matched Film",
+        year: "2008",
+        poster: "https://image.tmdb.org/t/p/w500/matched.jpg",
+        source: "TMDB",
+      },
+    });
+    expect(authorized).toBe(true);
+    expect(requestedUrl?.origin).toBe("https://api.themoviedb.org");
+    expect(requestedUrl?.pathname).toBe("/3/search/movie");
+    expect(requestedUrl?.searchParams.get("query")).toBe("Matched Film");
+    expect(requestedUrl?.searchParams.get("primary_release_year")).toBe("2008");
+    expect(requestedUrl?.searchParams.get("include_adult")).toBe("false");
+    expect(requestedUrl?.searchParams.get("page")).toBe("1");
+    expect(JSON.stringify(requestedUrl)).not.toContain("private-token");
+  });
+
+  it("matches accents, case, punctuation and original titles without discarding words", async () => {
+    const base = await start({
+      tmdbToken: "token",
+      fetchImpl: async () =>
+        movies([
+          {
+            id: 8,
+            title: "The International Title",
+            original_title: "Amélie, À Paris",
+            release_date: "2001-11-03",
+            poster_path: "//invalid.jpg",
+          },
+          {
+            id: 9,
+            title: "Amelie in Paris",
+            release_date: "2001-01-01",
+          },
+        ]),
+    });
+    const response = await fetch(
+      `${base}/api/movies/match?title=${encodeURIComponent("  AMELIE: a PARIS! ")}&year=2001`,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      film: {
+        id: "tmdb:8",
+        title: "The International Title",
+        year: "2001",
+        source: "TMDB",
+      },
+    });
+  });
+
+  it("keeps distinct punctuation-only titles separate", async () => {
+    const base = await start({
+      tmdbToken: "token",
+      fetchImpl: async () =>
+        movies([{ id: 9, title: "!", release_date: "2011-01-01" }]),
+    });
+    const different = await fetch(
+      `${base}/api/movies/match?title=%3F&year=2011`,
+    );
+    expect(await different.json()).toEqual({ film: null });
+    const exact = await fetch(`${base}/api/movies/match?title=!&year=2011`);
+    expect(await exact.json()).toEqual({
+      film: { id: "tmdb:9", title: "!", year: "2011", source: "TMDB" },
+    });
+  });
+
+  it.each([
+    { name: "no results", results: [] },
+    {
+      name: "wrong release year",
+      results: [{ id: 1, title: "Exact Film", release_date: "2012-01-01" }],
+    },
+    {
+      name: "wrong title",
+      results: [{ id: 1, title: "Different Film", release_date: "2011-01-01" }],
+    },
+    {
+      name: "missing a word",
+      results: [
+        { id: 1, title: "Exact Film Extended", release_date: "2011-01-01" },
+      ],
+    },
+    {
+      name: "missing release date",
+      results: [{ id: 1, title: "Exact Film" }],
+    },
+    {
+      name: "multiple matching IDs",
+      results: [
+        { id: 1, title: "Exact Film", release_date: "2011-01-01" },
+        { id: 2, title: "Exact Film", release_date: "2011-06-01" },
+      ],
+    },
+  ])("returns null for $name", async ({ results }) => {
+    const base = await start({
+      tmdbToken: "token",
+      fetchImpl: async () => movies(results),
+    });
+    const response = await fetch(
+      `${base}/api/movies/match?title=Exact%20Film&year=2011`,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ film: null });
+  });
+
+  it("treats repeated IDs as one candidate and excludes adult films", async () => {
+    const base = await start({
+      tmdbToken: "token",
+      fetchImpl: async () =>
+        movies([
+          { id: 42, title: "One Film", release_date: "2014-02-01" },
+          { id: 42, title: "One Film", release_date: "2014-03-01" },
+          {
+            id: 43,
+            title: "One Film",
+            release_date: "2014-04-01",
+            adult: true,
+          },
+        ]),
+    });
+    const response = await fetch(
+      `${base}/api/movies/match?title=One%20Film&year=2014`,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      film: { id: "tmdb:42", title: "One Film", year: "2014", source: "TMDB" },
+    });
+  });
+
+  it("returns null instead of guessing when TMDB has more result pages", async () => {
+    const base = await start({
+      tmdbToken: "token",
+      fetchImpl: async () =>
+        movies(
+          [{ id: 1, title: "Only Visible", release_date: "2006-01-01" }],
+          2,
+        ),
+    });
+    const response = await fetch(
+      `${base}/api/movies/match?title=Only%20Visible&year=2006`,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ film: null });
+  });
+
+  it("accepts one-character titles and nonzero four-digit years", async () => {
+    const base = await start({
+      tmdbToken: "token",
+      fetchImpl: async () =>
+        movies([{ id: 6, title: "X", release_date: "0001-02-01" }]),
+    });
+    const response = await fetch(
+      `${base}/api/movies/match?title=%20X%20&year=0001`,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      film: { id: "tmdb:6", title: "X", year: "0001", source: "TMDB" },
+    });
+  });
+
+  it("rejects missing, malformed and out-of-range input without contacting TMDB", async () => {
+    let calls = 0;
+    const base = await start({
+      tmdbToken: "token",
+      fetchImpl: async () => {
+        calls++;
+        return movies([]);
+      },
+    });
+    for (const query of [
+      "",
+      "?title=X",
+      "?year=2010",
+      "?title=%20%20&year=2010",
+      `?title=${"x".repeat(201)}&year=2010`,
+      "?title=X&title=Y&year=2010",
+      "?title%5Bname%5D=X&year=2010",
+      "?title=X&year=0000",
+      "?title=X&year=201",
+      "?title=X&year=20100",
+      "?title=X&year=20ab",
+      "?title=X&year=2010&year=2011",
+    ]) {
+      const response = await fetch(`${base}/api/movies/match${query}`);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: expect.any(String) });
+    }
+    expect(calls).toBe(0);
+    const boundary = await fetch(
+      `${base}/api/movies/match?title=${"x".repeat(200)}&year=2010`,
+    );
+    expect(boundary.status).toBe(200);
+    expect(await boundary.json()).toEqual({ film: null });
+  });
+
+  it("reports a missing server credential without exposing it", async () => {
+    const base = await start({ tmdbToken: " " });
+    const response = await fetch(
+      `${base}/api/movies/match?title=Film&year=2010`,
+    );
+    expect(response.status).toBe(503);
+    const body = await response.text();
+    expect(body).toContain("TMDB_READ_ACCESS_TOKEN");
+    expect(JSON.parse(body)).toEqual({ error: expect.any(String) });
+  });
+
+  it.each([
+    {
+      name: "rejected credentials",
+      upstream: async () =>
+        new Response("sensitive-upstream-diagnostic", { status: 401 }),
+      status: 502,
+    },
+    {
+      name: "rate limit",
+      upstream: async () =>
+        new Response("sensitive-upstream-diagnostic", { status: 429 }),
+      status: 429,
+    },
+    {
+      name: "upstream error",
+      upstream: async () =>
+        new Response("sensitive-upstream-diagnostic", { status: 503 }),
+      status: 502,
+    },
+    {
+      name: "malformed payload",
+      upstream: async () =>
+        new Response(
+          JSON.stringify({
+            results: [{ id: "sensitive-upstream-diagnostic" }],
+          }),
+        ),
+      status: 502,
+    },
+    {
+      name: "network error",
+      upstream: async () => {
+        throw new Error("sensitive-upstream-diagnostic");
+      },
+      status: 502,
+    },
+    {
+      name: "timeout",
+      upstream: async () => {
+        throw new DOMException("sensitive-upstream-diagnostic", "TimeoutError");
+      },
+      status: 504,
+    },
+  ])("maps $name to a safe HTTP error", async ({ upstream, status }) => {
+    const base = await start({
+      tmdbToken: "private-token",
+      fetchImpl: upstream,
+    });
+    const response = await fetch(
+      `${base}/api/movies/match?title=Film&year=2010`,
+    );
+    expect(response.status).toBe(status);
+    const body = await response.text();
+    expect(body).not.toContain("private-token");
+    expect(body).not.toContain("sensitive-upstream-diagnostic");
+    expect(JSON.parse(body)).toEqual({ error: expect.any(String) });
   });
 });

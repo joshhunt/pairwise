@@ -17,7 +17,12 @@ import {
 } from "./letterboxd";
 import type { Film } from "./types";
 import { Poster } from "./components";
-import { MOVIE_SOURCE_LABEL, MOVIE_SOURCE_URL, searchMovies } from "./movies";
+import {
+  matchMovie,
+  MOVIE_SOURCE_LABEL,
+  MOVIE_SOURCE_URL,
+  searchMovies,
+} from "./movies";
 
 export default function CreateCompetition({
   onCreate,
@@ -41,12 +46,27 @@ export default function CreateCompetition({
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState("");
   const [importMessage, setImportMessage] = useState("");
+  const [matching, setMatching] = useState(false);
+  const [matchProgress, setMatchProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
+  const unmatched = useMemo(
+    () => films.filter((film) => film.source === "letterboxd"),
+    [films],
+  );
+  const matchController = useRef<AbortController | null>(null);
+  const matchRequest = useRef(0);
+  const matchingActive = useRef(false);
+  const matchCache = useRef(new Map<string, Film | null>());
   const importRequest = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const submitting = useRef(false);
   useEffect(
     () => () => {
       importRequest.current += 1;
+      matchRequest.current += 1;
+      matchController.current?.abort();
     },
     [],
   );
@@ -63,7 +83,18 @@ export default function CreateCompetition({
     [importedFilms, releaseYear],
   );
 
+  function cancelMatching() {
+    matchRequest.current += 1;
+    matchController.current?.abort();
+    matchController.current = null;
+    matchingActive.current = false;
+    setMatching(false);
+    setMatchProgress(null);
+  }
+
   async function importZip(file: File) {
+    cancelMatching();
+    matchCache.current.clear();
     const request = ++importRequest.current;
     setImportedFilms([]);
     setReleaseYear("");
@@ -100,26 +131,120 @@ export default function CreateCompetition({
     }
   }
 
-  function addReleaseYear() {
-    if (importBusy || pending || !releaseYear || !filmsForYear.length) return;
+  async function addReleaseYear() {
+    if (
+      matchingActive.current ||
+      importBusy ||
+      pending ||
+      !releaseYear ||
+      !filmsForYear.length
+    )
+      return;
+    matchingActive.current = true;
+    const request = ++matchRequest.current;
+    const controller = new AbortController();
+    matchController.current = controller;
     const ids = new Set(films.map((film) => film.id));
-    const titles = new Set(
-      films.map(
-        (film) => `${film.title.toLowerCase()}\u0000${film.year ?? ""}`,
-      ),
+    const titleYear = (film: Film) => {
+      const title = film.title.trim().toLowerCase();
+      return `${title.length}:${title}${film.year ?? ""}`;
+    };
+    const titles = new Set(films.map(titleYear));
+    const candidates = filmsForYear.filter(
+      (film) => !ids.has(film.id) && !titles.has(titleYear(film)),
     );
-    const additions: Film[] = [];
-    for (const film of filmsForYear) {
-      const titleYear = `${film.title.toLowerCase()}\u0000${film.year ?? ""}`;
-      if (ids.has(film.id) || titles.has(titleYear)) continue;
-      additions.push(film);
-      ids.add(film.id);
-      titles.add(titleYear);
+    const matches: (Film | null)[] = new Array(candidates.length);
+    let next = 0;
+    let completed = 0;
+    let failure: Error | undefined;
+    setMatching(true);
+    setMatchProgress({ completed: 0, total: candidates.length });
+    setImportError("");
+    setImportMessage("");
+
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(3, candidates.length) }, async () => {
+          while (!controller.signal.aborted && next < candidates.length) {
+            const index = next++;
+            const film = candidates[index];
+            const key = `${film.title.length}:${film.title}${film.year}`;
+            try {
+              let match: Film | null;
+              if (matchCache.current.has(key)) {
+                match = matchCache.current.get(key) ?? null;
+              } else {
+                match = await matchMovie(
+                  film.title,
+                  releaseYear,
+                  controller.signal,
+                );
+                if (request !== matchRequest.current) return;
+                matchCache.current.set(key, match);
+              }
+              if (request !== matchRequest.current) return;
+              matches[index] = match;
+              setMatchProgress({
+                completed: ++completed,
+                total: candidates.length,
+              });
+            } catch (error) {
+              if (request !== matchRequest.current || failure) return;
+              failure =
+                error instanceof Error
+                  ? error
+                  : new Error("Movie matching failed. Try again.");
+              controller.abort();
+              return;
+            }
+          }
+        }),
+      );
+      if (request !== matchRequest.current) return;
+      if (failure) throw failure;
+
+      const additions: Film[] = [];
+      for (const [index, original] of candidates.entries()) {
+        const film = matches[index] ?? original;
+        const originalKey = titleYear(original);
+        const matchedKey = titleYear(film);
+        if (
+          ids.has(original.id) ||
+          ids.has(film.id) ||
+          titles.has(originalKey) ||
+          titles.has(matchedKey)
+        )
+          continue;
+        additions.push(film);
+        ids.add(original.id);
+        ids.add(film.id);
+        titles.add(originalKey);
+        titles.add(matchedKey);
+      }
+      if (additions.length) {
+        setFilms((previous) =>
+          request === matchRequest.current
+            ? [...previous, ...additions]
+            : previous,
+        );
+      }
+      setImportMessage(
+        `${additions.length} ${additions.length === 1 ? "film" : "films"} added. ${filmsForYear.length - additions.length} already present.`,
+      );
+    } catch (error) {
+      if (request === matchRequest.current) {
+        setImportError(
+          `${error instanceof Error ? error.message : "Movie matching failed."} No films were added. Try Add ${releaseYear} films again.`,
+        );
+      }
+    } finally {
+      if (request === matchRequest.current) {
+        matchController.current = null;
+        matchingActive.current = false;
+        setMatching(false);
+        setMatchProgress(null);
+      }
     }
-    setFilms((previous) => [...previous, ...additions]);
-    setImportMessage(
-      `${additions.length} ${additions.length === 1 ? "film" : "films"} added. ${filmsForYear.length - additions.length} already present.`,
-    );
   }
 
   useEffect(() => {
@@ -153,6 +278,7 @@ export default function CreateCompetition({
   }, [query, mode]);
 
   function addFilm(film: Film) {
+    if (matchingActive.current) return;
     if (
       films.some(
         (existing) =>
@@ -168,6 +294,7 @@ export default function CreateCompetition({
   }
 
   function addList() {
+    if (matchingActive.current) return;
     const additions: Film[] = [];
     for (const line of paste
       .split("\n")
@@ -199,7 +326,13 @@ export default function CreateCompetition({
     setPaste("");
   }
   async function submit() {
-    if (submitting.current || pending || !name.trim() || films.length < 2)
+    if (
+      submitting.current ||
+      matchingActive.current ||
+      pending ||
+      !name.trim() ||
+      films.length < 2
+    )
       return;
     submitting.current = true;
     try {
@@ -265,6 +398,7 @@ export default function CreateCompetition({
               <button
                 className={mode === "search" ? "active" : ""}
                 aria-pressed={mode === "search"}
+                disabled={matching}
                 onClick={() => setMode("search")}
               >
                 <Search size={16} /> Search films
@@ -272,6 +406,7 @@ export default function CreateCompetition({
               <button
                 className={mode === "paste" ? "active" : ""}
                 aria-pressed={mode === "paste"}
+                disabled={matching}
                 onClick={() => setMode("paste")}
               >
                 <ListPlus size={16} /> Paste a list
@@ -279,6 +414,7 @@ export default function CreateCompetition({
               <button
                 className={mode === "letterboxd" ? "active" : ""}
                 aria-pressed={mode === "letterboxd"}
+                disabled={matching}
                 onClick={() => setMode("letterboxd")}
               >
                 <FileArchive size={16} /> Letterboxd ZIP
@@ -341,7 +477,7 @@ export default function CreateCompetition({
                       <button
                         key={film.id}
                         className="search-result"
-                        disabled={added}
+                        disabled={added || matching}
                         onClick={() => addFilm(film)}
                         aria-label={`${added ? "Added" : "Add"} ${film.title}${film.year ? ` (${film.year})` : ""}`}
                       >
@@ -372,7 +508,7 @@ export default function CreateCompetition({
                 />
                 <button
                   className="button secondary"
-                  disabled={!paste.trim()}
+                  disabled={!paste.trim() || matching}
                   onClick={addList}
                 >
                   <Plus size={16} /> Add films
@@ -397,7 +533,9 @@ export default function CreateCompetition({
                   }}
                 />
                 <p className="field-hint">
-                  Your ZIP stays in this browser. Only watched.csv is used.
+                  Your ZIP stays in this browser. We read only watched.csv. When
+                  you add a release year, its film titles and years go through
+                  our server to TMDB for matching.
                 </p>
                 {importBusy && (
                   <p className="field-hint" role="status">
@@ -419,6 +557,7 @@ export default function CreateCompetition({
                       value={releaseYear}
                       disabled={importBusy || pending}
                       onChange={(event) => {
+                        cancelMatching();
                         setReleaseYear(event.target.value);
                         setImportMessage("");
                       }}
@@ -457,16 +596,44 @@ export default function CreateCompetition({
                         <button
                           className="button secondary"
                           disabled={
-                            importBusy || pending || !filmsForYear.length
+                            importBusy ||
+                            matching ||
+                            pending ||
+                            !filmsForYear.length
                           }
                           onClick={addReleaseYear}
                         >
                           <Plus size={16} /> Add {releaseYear} films
                         </button>
+                        {matchProgress && (
+                          <p className="field-hint" role="status">
+                            <LoaderCircle className="spinner" size={16} />{" "}
+                            Matching films to TMDB:{" "}
+                            {`${matchProgress.completed}/${matchProgress.total}`}
+                          </p>
+                        )}
                         {importMessage && (
                           <p className="field-hint" role="status">
                             {importMessage}
                           </p>
+                        )}
+                        {unmatched.length > 0 && (
+                          <div className="letterboxd-unmatched" role="status">
+                            <p>
+                              {unmatched.length}{" "}
+                              {unmatched.length === 1 ? "film" : "films"} had no
+                              confident TMDB match. These films have no TMDB
+                              artwork. Remove them from Your films. Then use
+                              Search films to select a match manually.
+                            </p>
+                            <ul>
+                              {unmatched.map((film) => (
+                                <li key={film.id}>
+                                  {film.title} ({film.year})
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
                         )}
                       </>
                     )}
@@ -495,14 +662,18 @@ export default function CreateCompetition({
                   <div>
                     <strong>{film.title}</strong>
                     <small>{film.year || "Year not set"}</small>
+                    {film.source === "letterboxd" && (
+                      <small>No confident TMDB match</small>
+                    )}
                   </div>
                   <button
                     className="icon-button"
-                    onClick={() =>
+                    disabled={matching}
+                    onClick={() => {
                       setFilms((previous) =>
                         previous.filter((item) => item.id !== film.id),
-                      )
-                    }
+                      );
+                    }}
                     aria-label={`Remove ${film.title}`}
                   >
                     <X size={16} />
@@ -534,10 +705,15 @@ export default function CreateCompetition({
             )}
             <button
               className="button primary full-width"
-              disabled={pending || !name.trim() || films.length < 2}
+              disabled={pending || matching || !name.trim() || films.length < 2}
               onClick={() => void submit()}
             >
-              {pending ? "Saving…" : "Let’s compare"} <ArrowRight size={17} />
+              {pending
+                ? "Saving…"
+                : matching
+                  ? "Matching films…"
+                  : "Let’s compare"}{" "}
+              <ArrowRight size={17} />
             </button>
             <small>Your progress saves after every choice.</small>
           </div>

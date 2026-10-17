@@ -907,6 +907,19 @@ select {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.letterboxd-unmatched {
+  margin-top: 14px;
+  color: #8b795e;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.letterboxd-unmatched ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  max-height: 180px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
 .shortlist-panel {
   border: 1px solid var(--line);
   border-radius: 7px;
