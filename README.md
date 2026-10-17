@@ -173,6 +173,7 @@ Use **Ranking model** on a final or provisional ranking to compare the default B
 
 Both models replay all active answers in saved order, including consistency checks and new-film insertions. Undone answers are excluded.
 Each replay starts from fresh ratings. Answer order can affect both models.
+`+N` and `−N` below each preview position show places gained or lost relative to Bradley–Terry. `0` means unchanged.
 
 The selection and results exist only in React memory. They never enter IndexedDB, local or session storage, cookies, URLs, or exports.
 Leaving or reloading the ranking resets the model to Bradley–Terry.

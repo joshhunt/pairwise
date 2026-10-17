@@ -379,9 +379,10 @@ function Ranking({
     ranked?: ReplayRankedFilm[];
     error?: boolean;
   } | null>(null);
-  const defaultRanking = useMemo(
-    () => (model === "bradley-terry" ? rankFilms(competition) : null),
-    [competition, model],
+  const defaultRanking = useMemo(() => rankFilms(competition), [competition]);
+  const defaultPositions = useMemo(
+    () => new Map(defaultRanking.map((item, index) => [item.film.id, index])),
+    [defaultRanking],
   );
   useEffect(() => {
     if (model === "bradley-terry") return;
@@ -407,9 +408,7 @@ function Ranking({
       ? replay
       : null;
   const ranked: RankedFilm[] | ReplayRankedFilm[] | undefined =
-    model === "bradley-terry"
-      ? (defaultRanking ?? undefined)
-      : currentReplay?.ranked;
+    model === "bradley-terry" ? defaultRanking : currentReplay?.ranked;
   const [historyOpen, setHistoryOpen] = useState(false);
   const films = new Map(competition.films.map((film) => [film.id, film]));
   const leader = ranked?.[0];
@@ -498,7 +497,7 @@ function Ranking({
           <p>
             This temporary view replays active answers in order and excludes
             undone answers. It saves nothing. Exports and future comparisons
-            stay unchanged.
+            stay unchanged. Position changes are relative to Bradley–Terry.
           </p>
         )}
       </div>
@@ -556,59 +555,87 @@ function Ranking({
               </span>
             </div>
             <ol>
-              {ranked.map((item, index) => (
-                <li key={item.film.id}>
-                  <span className={`rank-number ${index === 0 ? "first" : ""}`}>
-                    {String(index + 1).padStart(2, "0")}
-                  </span>
-                  <Poster film={item.film} />
-                  <div className="rank-film">
-                    <h3>{item.film.title}</h3>
-                    <span>
-                      {item.film.year || "Year not set"}
-                      {"close" in item &&
-                        item.close &&
-                        model === "bradley-terry" && (
-                          <span
-                            className="close-badge"
-                            title={
-                              item.cyclic
-                                ? "Your answers include a preference cycle involving this film."
-                                : item.tied
-                                  ? "You marked a comparison involving this film as a tie."
-                                  : "The model gives a nearby film a similar score."
-                            }
-                          >
-                            Too close to call
-                          </span>
-                        )}
-                    </span>
-                  </div>
-                  {"relativeScore" in item ? (
-                    <>
-                      <div
-                        className="score-track"
-                        aria-label={`Relative strength ${item.relativeScore.toFixed(1)} out of 100`}
-                      >
-                        <div style={{ width: `${item.relativeScore}%` }} />
-                      </div>
-                      <span className="score-value">
-                        {item.relativeScore.toFixed(1)}
-                      </span>
-                    </>
-                  ) : (
-                    <span className="score-value replay-score">
-                      {item.score.toFixed(model === "elo" ? 1 : 2)}
-                      {model === "trueskill" && (
-                        <small>
-                          μ {item.mean?.toFixed(2)} · σ{" "}
-                          {item.uncertainty?.toFixed(2)}
+              {ranked.map((item, index) => {
+                const change =
+                  model === "bradley-terry"
+                    ? null
+                    : defaultPositions.get(item.film.id)! - index;
+                const changeLabel =
+                  change === null
+                    ? undefined
+                    : change === 0
+                      ? "Same position as Bradley–Terry"
+                      : `${change > 0 ? "Up" : "Down"} ${Math.abs(change)} ${Math.abs(change) === 1 ? "place" : "places"} from Bradley–Terry`;
+                return (
+                  <li key={item.film.id}>
+                    <span
+                      className={`rank-number ${index === 0 ? "first" : ""}`}
+                    >
+                      {String(index + 1).padStart(2, "0")}
+                      {change !== null && (
+                        <small
+                          className={`rank-change ${change > 0 ? "up" : change < 0 ? "down" : "unchanged"}`}
+                          role="img"
+                          aria-label={changeLabel}
+                          title={changeLabel}
+                        >
+                          {change > 0
+                            ? `+${change}`
+                            : change < 0
+                              ? `−${Math.abs(change)}`
+                              : "0"}
                         </small>
                       )}
                     </span>
-                  )}
-                </li>
-              ))}
+                    <Poster film={item.film} />
+                    <div className="rank-film">
+                      <h3>{item.film.title}</h3>
+                      <span>
+                        {item.film.year || "Year not set"}
+                        {"close" in item &&
+                          item.close &&
+                          model === "bradley-terry" && (
+                            <span
+                              className="close-badge"
+                              title={
+                                item.cyclic
+                                  ? "Your answers include a preference cycle involving this film."
+                                  : item.tied
+                                    ? "You marked a comparison involving this film as a tie."
+                                    : "The model gives a nearby film a similar score."
+                              }
+                            >
+                              Too close to call
+                            </span>
+                          )}
+                      </span>
+                    </div>
+                    {"relativeScore" in item ? (
+                      <>
+                        <div
+                          className="score-track"
+                          aria-label={`Relative strength ${item.relativeScore.toFixed(1)} out of 100`}
+                        >
+                          <div style={{ width: `${item.relativeScore}%` }} />
+                        </div>
+                        <span className="score-value">
+                          {item.relativeScore.toFixed(1)}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="score-value replay-score">
+                        {item.score.toFixed(model === "elo" ? 1 : 2)}
+                        {model === "trueskill" && (
+                          <small>
+                            μ {item.mean?.toFixed(2)} · σ{" "}
+                            {item.uncertainty?.toFixed(2)}
+                          </small>
+                        )}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
             </ol>
           </section>
           <div className="ranking-explainer">

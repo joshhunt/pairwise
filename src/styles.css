@@ -1448,6 +1448,19 @@ kbd {
 .rank-number.first {
   color: var(--orange);
 }
+.rank-change {
+  display: block;
+  margin-top: 3px;
+  font: 600 10px/1.2 "DM Sans", sans-serif;
+  text-align: center;
+  color: #646b5b;
+}
+.rank-change.up {
+  color: #397245;
+}
+.rank-change.down {
+  color: #a33e2b;
+}
 .ranking-list .poster {
   width: 40px;
   height: 60px;
