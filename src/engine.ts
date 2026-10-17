@@ -1,4 +1,11 @@
-import type { Competition, Pair, Phase, RankedFilm, Schedule } from "./types";
+import type {
+  Competition,
+  Film,
+  Pair,
+  Phase,
+  RankedFilm,
+  Schedule,
+} from "./types";
 
 type Choice = "first" | "second" | "tie";
 
@@ -10,11 +17,51 @@ function mergeQuestionBound(length: number): number {
   );
 }
 
+// The same identity rules used by the film picker: IDs and case-insensitive
+// title/year pairs are unique within a competition.
+function filmKey(film: Film): string {
+  const title = film.title.trim().toLowerCase();
+  return `${title.length}:${title}${film.year ?? ""}`;
+}
+
+export function appendFilms(
+  competition: Competition,
+  additions: Film[],
+): Competition {
+  if (additions.length === 0) return competition;
+  const ids = new Set<string>();
+  const titles = new Set<string>();
+  for (const film of competition.films) {
+    ids.add(film.id);
+    titles.add(filmKey(film));
+  }
+  const fresh: Film[] = [];
+  for (const film of additions) {
+    const key = filmKey(film);
+    if (ids.has(film.id) || titles.has(key)) continue;
+    ids.add(film.id);
+    titles.add(key);
+    fresh.push(film);
+  }
+  if (fresh.length === 0) return competition;
+  const initialOrder = [...competition.initialOrder];
+  for (const film of fresh) initialOrder.push(film.id);
+  return {
+    ...competition,
+    films: [...competition.films, ...fresh],
+    initialOrder,
+    initialFilmCount:
+      competition.initialFilmCount ?? competition.initialOrder.length,
+  };
+}
+
 export function getSchedule(competition: Competition): Schedule {
   const { initialOrder, comparisons } = competition;
+  const baseLength = competition.initialFilmCount ?? initialOrder.length;
   let cursor = 0;
   let draftCount = 0;
   let checkCount = 0;
+  let insertionCount = 0;
   let next: Pair | null = null;
 
   function answer(
@@ -40,7 +87,8 @@ export function getSchedule(competition: Competition): Schedule {
     }
     cursor++;
     if (phase === "draft") draftCount++;
-    else checkCount++;
+    else if (phase === "check") checkCount++;
+    else insertionCount++;
     if (comparison.outcome === "tie") return "tie";
     const winnerId =
       comparison.outcome === "left" ? comparison.leftId : comparison.rightId;
@@ -69,10 +117,29 @@ export function getSchedule(competition: Competition): Schedule {
     return merged;
   }
 
-  const draft = sort(0, initialOrder.length);
+  const draft = sort(0, baseLength);
   if (draft) {
     for (let i = 0; i + 2 < draft.length; i++) {
       if (answer(draft[i], draft[i + 2], "check") === undefined) break;
+    }
+  }
+  const established = draft ?? initialOrder;
+  let inserted = 0;
+  if (draft && !next) {
+    for (let i = baseLength; i < initialOrder.length; i++) {
+      const newcomer = initialOrder[i];
+      let low = 0;
+      let high = established.length;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        const choice = answer(newcomer, established[middle], "insert");
+        if (choice === undefined) break;
+        if (choice === "first") high = middle;
+        else low = middle + 1; // Ties keep established films ahead.
+      }
+      if (next) break;
+      established.splice(low, 0, newcomer);
+      inserted++;
     }
   }
   if (!next && cursor !== comparisons.length) {
@@ -80,14 +147,21 @@ export function getSchedule(competition: Competition): Schedule {
       "Comparison history extends beyond the scheduled questions",
     );
   }
+  let maxQuestions =
+    mergeQuestionBound(baseLength) + Math.max(0, baseLength - 2);
+  for (let n = baseLength; n < initialOrder.length; n++) {
+    maxQuestions += Math.ceil(Math.log2(n + 1));
+  }
   return {
     next,
-    draftOrder: draft ?? initialOrder,
+    draftOrder:
+      !draft || baseLength === initialOrder.length
+        ? established
+        : [...established, ...initialOrder.slice(baseLength + inserted)],
     draftCount,
     checkCount,
-    maxQuestions:
-      mergeQuestionBound(initialOrder.length) +
-      Math.max(0, initialOrder.length - 2),
+    insertionCount,
+    maxQuestions,
     complete: next === null,
   };
 }

@@ -8,7 +8,7 @@ export interface Film {
 }
 
 export type Outcome = "left" | "right" | "tie";
-export type Phase = "draft" | "check";
+export type Phase = "draft" | "check" | "insert";
 
 export interface Comparison {
   id: string;
@@ -25,6 +25,7 @@ export interface Competition {
   question: string;
   films: Film[];
   initialOrder: string[];
+  initialFilmCount?: number;
   comparisons: Comparison[];
   retractedComparisons?: (Comparison & { retractedAt: string })[];
   createdAt: string;
@@ -43,6 +44,7 @@ export interface Schedule {
   draftOrder: string[];
   draftCount: number;
   checkCount: number;
+  insertionCount: number;
   maxQuestions: number;
   complete: boolean;
 }

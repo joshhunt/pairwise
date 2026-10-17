@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deleteDB, openDB } from "idb";
 import type { Competition } from "./types";
-import { getSchedule } from "./engine";
+import { appendFilms, getSchedule } from "./engine";
 import {
   createCompetition,
   deleteCompetition,
@@ -51,6 +51,25 @@ function fixture(): Competition {
   };
 }
 
+function grownFixture(): Competition {
+  const state = appendFilms(fixture(), [
+    { id: "c", title: "Film C", year: "2002" },
+    { id: "d", title: "Film D", year: "2003" },
+  ]);
+  while (getSchedule(state).next) {
+    const next = getSchedule(state).next!;
+    state.comparisons.push({
+      id: `insertion-${state.comparisons.length}`,
+      leftId: next.firstId,
+      rightId: next.secondId,
+      outcome: next.firstId < next.secondId ? "left" : "right",
+      phase: next.phase,
+      timestamp: "2026-01-02T00:00:00Z",
+    });
+  }
+  return state;
+}
+
 describe("competition archives", () => {
   it("preserves oriented answers and retracted answers across export/import without replaying retractions", () => {
     const competition = fixture();
@@ -88,6 +107,59 @@ describe("competition archives", () => {
     unsafe.films[0].poster = "javascript:alert(1)";
     expect(() =>
       parseArchive({ version: 1, competitions: [unsafe] }),
+    ).toThrow();
+  });
+  it("preserves appended films, insertion answers, and retractions in archives", () => {
+    const state = grownFixture();
+    const restored = parseArchive({
+      version: 1,
+      competitions: [JSON.parse(JSON.stringify(state))],
+    })[0];
+    expect(restored).toEqual(state);
+    expect(getSchedule(restored)).toMatchObject({
+      complete: true,
+      draftOrder: ["a", "b", "c", "d"],
+      draftCount: 1,
+      insertionCount: state.comparisons.length - 1,
+    });
+  });
+
+  it("rejects impossible base boundaries and insertion histories", () => {
+    const state = grownFixture();
+    for (const boundary of [0, 1, 1.5, 5, -1, NaN, Infinity, "2"]) {
+      expect(() =>
+        parseArchive({
+          version: 1,
+          competitions: [{ ...state, initialFilmCount: boundary }],
+        }),
+      ).toThrow();
+    }
+    const wrongBoundary = { ...state, initialFilmCount: 3 };
+    expect(() =>
+      parseArchive({ version: 1, competitions: [wrongBoundary] }),
+    ).toThrow();
+    const noBoundary = { ...state };
+    delete noBoundary.initialFilmCount;
+    expect(() =>
+      parseArchive({ version: 1, competitions: [noBoundary] }),
+    ).toThrow();
+    const wrongPhase = structuredClone(state);
+    wrongPhase.comparisons[1].phase = "draft";
+    expect(() =>
+      parseArchive({ version: 1, competitions: [wrongPhase] }),
+    ).toThrow();
+    const skippedInsert = structuredClone(state);
+    skippedInsert.comparisons.splice(1, 1);
+    expect(() =>
+      parseArchive({ version: 1, competitions: [skippedInsert] }),
+    ).toThrow();
+    const extraAnswer = structuredClone(state);
+    extraAnswer.comparisons.push({
+      ...extraAnswer.comparisons[1],
+      id: "unscheduled",
+    });
+    expect(() =>
+      parseArchive({ version: 1, competitions: [extraAnswer] }),
     ).toThrow();
   });
 });
@@ -146,6 +218,37 @@ function richFixture(id = "competition"): Competition {
 }
 
 describe("IndexedDB competition repository", () => {
+  it("roundtrips a growing ranking through updates and archive import with the same revision protection", async () => {
+    const original = fixture();
+    await createCompetition(original);
+    const grown = grownFixture();
+    expect(await updateCompetition(grown, 1)).toEqual({
+      competition: grown,
+      revision: 2,
+    });
+    const loaded = (await readCompetitions())[0];
+    expect(loaded).toEqual({ competition: grown, revision: 2 });
+    expect(getSchedule(loaded.competition)).toMatchObject({
+      complete: true,
+      draftOrder: ["a", "b", "c", "d"],
+    });
+    await expect(
+      updateCompetition(
+        appendFilms(original, [{ id: "x", title: "Old tab" }]),
+        1,
+      ),
+    ).rejects.toBeInstanceOf(StorageConflictError);
+    const restored = parseArchive({
+      version: 1,
+      competitions: [JSON.parse(JSON.stringify(loaded.competition))],
+    })[0];
+    expect(restored).toEqual(grown);
+    expect((await readCompetitions())[0]).toEqual({
+      competition: grown,
+      revision: 2,
+    });
+  });
+
   it("roundtrips exact active/retracted histories and independent film order in newest-first listing", async () => {
     const older = richFixture("older");
     const newer = richFixture("newer");

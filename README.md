@@ -112,13 +112,22 @@ For a private package, authenticate with `docker login ghcr.io` and a token with
 
 Desktop shortcuts: left/right arrows choose a film, `T` records a tie, and `Z` undoes the last choice.
 
+### Add films to an existing competition
+
+Choose **Add films** from a competition's comparison screen or ranking.
+Add one or more films with search, a pasted list, or a Letterboxd ZIP, then choose **Add to competition**.
+Earlier films, answers, and undo history stay intact. Cancel with **Back to comparisons** without saving.
+
+For a running “films of the year” competition, import your latest Letterboxd ZIP and select the same release year.
+Films already in the competition are skipped. Only new films are matched with TMDB and added to the shortlist.
+
 ### Import from Letterboxd
 
 1. Export your Letterboxd data as a ZIP file.
-2. On the create competition screen, choose **Letterboxd ZIP** and select the ZIP.
+2. On the create or **Add films** screen, choose **Letterboxd ZIP** and select the ZIP.
 3. Choose a **Release year** to preview watched films released in that year.
 4. Add the films for that year to your shortlist.
-5. After TMDB matching finishes, create the competition.
+5. After TMDB matching finishes, save the shortlist to the competition.
 
 The importer reads only `watched.csv` and uses its `Year` column, not watch dates.
 It ignores ratings, reviews, diary entries, and watchlist files.
@@ -129,22 +138,23 @@ Matching errors leave the existing shortlist unchanged.
 
 The ZIP and full watched list stay in browser memory. The ZIP is not uploaded.
 Selected film titles and release years pass through the server to TMDB for matching.
-Leaving or reloading the create screen clears the import.
-Only films added to a created competition are saved.
+Leaving or reloading the film-selection screen clears the import.
+Only films saved to a competition are kept.
 
 ## Ranking method
 
-- A shuffled initial order is saved once per competition.
-- A deterministic top-down merge sort chooses the draft pairs. Ties keep the current merge order.
-- Each film then faces the film two positions below it in the draft.
+- A shuffled original order is saved once per competition. Later additions append in selection order.
+- A deterministic top-down merge sort chooses draft pairs for the original films. Ties keep the current merge order.
+- Each original film then faces the film two positions below it in the draft.
 - For 20 films, the maximum is 69 draft questions and 18 consistency checks: 87 choices total.
+- After any pending draft questions and consistency checks, new films are binary-inserted in queue order. Each needs at most `ceil(log2(n + 1))` comparisons with `n` films already placed. Ties keep established films ahead.
 - Displayed left/right positions are randomized. The ranking stays hidden during comparisons.
 - Bradley–Terry fits all active answers with 300 simultaneous updates. A tie gives each film half a win.
 - Each film receives one virtual win and loss against an average film with strength 1. This keeps unbeaten scores finite.
 - Bars show strength relative to the top film, not a percentage rating.
 - “Too close to call” marks tie participants, directed preference cycles, and adjacent scores with matchup probabilities from 45% to 55%.
 
-Close-call labels are heuristics, not statistical confidence intervals. The app uses one sort and the fixed consistency checks. It does not add adaptive polish rounds.
+Close-call labels are heuristics, not statistical confidence intervals. The app does not add adaptive polish rounds.
 
 ## Data and replay
 
@@ -156,7 +166,7 @@ The database has three object stores:
 
 | Store | Key | Data |
 | --- | --- | --- |
-| `competitions` | Competition ID | Name, question, initial order, timestamps, algorithm, and storage revision |
+| `competitions` | Competition ID | Name, question, initial order, original film count when extended, timestamps, algorithm, and storage revision |
 | `films` | Competition ID + film ID | Film metadata and its position in that competition |
 | `comparisons` | Competition ID + comparison ID | Each answer, its order, and active or retracted state |
 
@@ -170,8 +180,9 @@ Version 1 JSON exports contain:
 
 - Competition ID, name, question, creation and update timestamps.
 - Film IDs, titles, available metadata, and the shuffled initial order.
+- When films have been added, `initialFilmCount` fixes the original sort/check set. Later IDs in the initial order form the insertion queue.
 - The scheduler version: `merge-sort-checks-v1`.
-- Each active comparison’s ID, displayed left/right IDs, outcome, phase, and timestamp.
+- Each active comparison’s ID, displayed left/right IDs, outcome, phase (`draft`, `check`, or `insert`), and timestamp.
 - Retracted comparisons with their original answer and retraction timestamp. Undo excludes them from the fit without deleting the record.
 
 An alternate ranking model can consume the active comparisons without repeating any questions. A future scheduler can use the history as evidence, but it cannot recover answers to unasked pairs.

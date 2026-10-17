@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { Competition, Film } from "./types";
 import { Brand, Footer, MethodNotes, Poster, SAMPLE_FILMS } from "./components";
-import { getSchedule } from "./engine";
+import { appendFilms, getSchedule } from "./engine";
 import {
   createCompetition,
   deleteCompetition,
@@ -409,7 +409,28 @@ export default function App() {
           <MethodNotes />
         </main>
       ) : route === "/new" ? (
-        <CreateCompetition onCreate={create} pending={pending} />
+        <CreateCompetition mode="create" onCreate={create} pending={pending} />
+      ) : selected && selectedSnapshot && segments[3] === "add" ? (
+        <CreateCompetition
+          key={selected.id}
+          mode="add"
+          competition={selected}
+          pending={pending}
+          onAdd={async (films) => {
+            const next = appendFilms(selected, films);
+            if (next === selected) return false;
+            if (
+              await update(
+                { ...next, updatedAt: new Date().toISOString() },
+                selectedSnapshot.revision,
+              )
+            ) {
+              location.hash = `/competition/${selected.id}/compare`;
+              return true;
+            }
+            return false;
+          }}
+        />
       ) : selected && selectedSnapshot ? (
         <CompetitionView
           key={selected.id}

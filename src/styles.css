@@ -733,6 +733,30 @@ a svg {
   font: 21px var(--serif);
   color: #a0a78c;
 }
+.saved-context {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #fafaf4;
+}
+.saved-context > div {
+  display: grid;
+  grid-template-columns: 95px minmax(0, 1fr);
+  gap: 14px;
+  padding: 13px 15px;
+}
+.saved-context > div + div {
+  border-top: 1px solid var(--line);
+}
+.saved-context dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+.saved-context dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
 label {
   display: block;
   font-size: 12px;
@@ -1283,7 +1307,13 @@ kbd {
   margin: 0 6px;
   opacity: 0.6;
 }
-.ranking-heading > .button {
+.ranking-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.ranking-header-actions > .button {
   font-size: 11px;
 }
 .question-banner {
@@ -2047,7 +2077,7 @@ kbd {
   .ranking-heading > div > p {
     font-size: 10px;
   }
-  .ranking-heading > .button {
+  .ranking-header-actions > .button {
     padding: 10px 12px;
     font-size: 10px;
   }
@@ -2593,8 +2623,10 @@ kbd {
   .ranking-heading .eyebrow {
     font-size: 8px;
   }
-  .ranking-heading > .button {
+  .ranking-header-actions {
     margin-top: 20px;
+  }
+  .ranking-header-actions > .button {
     min-height: 38px;
     font-size: 10px;
   }

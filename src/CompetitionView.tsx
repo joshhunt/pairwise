@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Equal,
   Info,
+  Plus,
   RotateCcw,
   Sparkles,
   Trash2,
@@ -128,9 +129,11 @@ export default function CompetitionView({
             <div>
               <span className="eyebrow">{competition.name}</span>
               <span className="phase-label">
-                {schedule.next?.phase === "check"
-                  ? "02 / Consistency check"
-                  : "01 / First impressions"}
+                {schedule.next?.phase === "insert"
+                  ? "03 / New additions"
+                  : schedule.next?.phase === "check"
+                    ? "02 / Consistency check"
+                    : "01 / First impressions"}
               </span>
             </div>
             <span className="saved-label" role="status">
@@ -171,9 +174,11 @@ export default function CompetitionView({
           )}
           <p className="comparison-assurance">
             <Info size={15} />{" "}
-            {schedule.next?.phase === "check"
-              ? "A second look at nearby films. These checks help the model account for close calls and changed minds."
-              : "Trust your first instinct. Your ranking stays hidden so it cannot influence your choices."}
+            {schedule.next?.phase === "insert"
+              ? "Place each new film among your earlier choices. Your saved answers stay in place."
+              : schedule.next?.phase === "check"
+                ? "A second look at nearby films. These checks help the model account for close calls and changed minds."
+                : "Trust your first instinct. Your ranking stays hidden so it cannot influence your choices."}
           </p>
           <div className="pause-row">
             <a
@@ -186,6 +191,15 @@ export default function CompetitionView({
               Save & take a break <ArrowRight size={14} />
             </a>
             <span>You can pick up exactly where you left off.</span>
+            <a
+              href={`${base}/add`}
+              aria-disabled={pending}
+              onClick={(event) => {
+                if (pendingRef.current || pending) event.preventDefault();
+              }}
+            >
+              <Plus size={14} /> Add films
+            </a>
           </div>
         </>
       )}
@@ -371,15 +385,27 @@ function Ranking({
             <span>·</span> {competition.comparisons.length} comparisons
           </p>
         </div>
-        <button
-          className="button secondary"
-          disabled={pending}
-          onClick={() =>
-            downloadArchive([competition], `pairwise-${competition.id}.json`)
-          }
-        >
-          <ArrowDownToLine size={16} /> Export results
-        </button>
+        <div className="ranking-header-actions">
+          <a
+            className="button secondary"
+            href={`#/competition/${competition.id}/add`}
+            aria-disabled={pending}
+            onClick={(event) => {
+              if (pending) event.preventDefault();
+            }}
+          >
+            <Plus size={16} /> Add films
+          </a>
+          <button
+            className="button secondary"
+            disabled={pending}
+            onClick={() =>
+              downloadArchive([competition], `pairwise-${competition.id}.json`)
+            }
+          >
+            <ArrowDownToLine size={16} /> Export results
+          </button>
+        </div>
       </div>
       {!complete && (
         <div className="provisional-note">
@@ -536,9 +562,11 @@ function Ranking({
                         : `${films.get(comparison.outcome === "left" ? comparison.leftId : comparison.rightId)?.title} over ${films.get(comparison.outcome === "left" ? comparison.rightId : comparison.leftId)?.title}`}
                     </strong>
                     <small>
-                      {comparison.phase === "check"
-                        ? "Consistency check"
-                        : "Merge-sort draft"}{" "}
+                      {comparison.phase === "insert"
+                        ? "New additions"
+                        : comparison.phase === "check"
+                          ? "Consistency check"
+                          : "Merge-sort draft"}{" "}
                       · {new Date(comparison.timestamp).toLocaleString()}
                     </small>
                   </div>

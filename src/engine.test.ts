@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getSchedule, rankFilms } from "./engine";
+import { appendFilms, getSchedule, rankFilms } from "./engine";
 import type { Competition, Outcome, Pair } from "./types";
 
 function competition(ids: string[]): Competition {
@@ -27,7 +27,7 @@ function answer(
   const outcome: Outcome =
     winner === null ? "tie" : winner === leftId ? "left" : "right";
   state.comparisons.push({
-    id: `comparison-${state.comparisons.length}`,
+    id: `comparison-${state.comparisons.length}-${state.retractedComparisons?.length ?? 0}`,
     leftId,
     rightId,
     outcome,
@@ -135,6 +135,246 @@ describe("getSchedule", () => {
   });
 });
 
+describe("growing a competition", () => {
+  it("keeps the original answer prefix and inserts films across multiple batches", () => {
+    let state = competition(["d", "b", "f", "a"]);
+    play(state, (a, b) => (a < b ? a : b));
+    const original = [...state.comparisons];
+    const originalOrder = [...state.initialOrder];
+    const originalBound = getSchedule(state).maxQuestions;
+
+    state = appendFilms(state, [{ id: "z", title: "Z" }]);
+    expect(state.initialFilmCount).toBe(4);
+    expect(state.initialOrder.slice(0, 4)).toEqual(originalOrder);
+    expect(state.comparisons).toEqual(original);
+    expect(getSchedule(state)).toMatchObject({
+      complete: false,
+      draftCount: original.filter((answer) => answer.phase === "draft").length,
+      checkCount: original.filter((answer) => answer.phase === "check").length,
+      insertionCount: 0,
+      maxQuestions: originalBound + 3,
+    });
+    expect(getSchedule(state).next?.phase).toBe("insert");
+    const firstBatch = play(state, (a, b) => (a < b ? a : b));
+    expect(firstBatch.every((pair) => pair.phase === "insert")).toBe(true);
+    expect(getSchedule(state).draftOrder).toEqual(["a", "b", "d", "f", "z"]);
+
+    const answeredBeforeSecondBatch = [...state.comparisons];
+    state = appendFilms(state, [
+      { id: "c", title: "C" },
+      { id: "0", title: "Zero" },
+    ]);
+    expect(state.initialFilmCount).toBe(4);
+    expect(state.comparisons).toEqual(answeredBeforeSecondBatch);
+    expect(getSchedule(state).maxQuestions).toBe(originalBound + 9);
+    play(state, (a, b) => (a < b ? a : b));
+    const schedule = getSchedule(state);
+    expect(schedule).toMatchObject({
+      complete: true,
+      draftOrder: ["0", "a", "b", "c", "d", "f", "z"],
+      insertionCount: state.comparisons.length - original.length,
+    });
+    expect(
+      schedule.draftCount + schedule.checkCount + schedule.insertionCount,
+    ).toBe(state.comparisons.length);
+    expect(state.comparisons.length).toBeLessThanOrEqual(schedule.maxQuestions);
+    expect(state.comparisons.slice(0, original.length)).toEqual(original);
+  });
+
+  it("inserts at both extremes and the middle, keeping established films before ties", () => {
+    let state = competition(["h", "d", "b", "f"]);
+    const ranking = new Map([
+      ["a", 0],
+      ["b", 1],
+      ["d", 2],
+      ["d2", 2],
+      ["e", 3],
+      ["f", 4],
+      ["h", 5],
+      ["z", 6],
+    ]);
+    const preferred = (a: string, b: string) => {
+      const difference = ranking.get(a)! - ranking.get(b)!;
+      return difference === 0 ? null : difference < 0 ? a : b;
+    };
+    play(state, preferred);
+    state = appendFilms(state, [
+      { id: "a", title: "A" },
+      { id: "z", title: "Z" },
+      { id: "e", title: "E" },
+      { id: "d2", title: "Another D" },
+    ]);
+    const pairs = play(state, preferred);
+    expect(pairs.every((pair) => pair.phase === "insert")).toBe(true);
+    expect(getSchedule(state).draftOrder).toEqual([
+      "a",
+      "b",
+      "d",
+      "d2",
+      "e",
+      "f",
+      "h",
+      "z",
+    ]);
+    expect(state.comparisons.some((answer) => answer.outcome === "tie")).toBe(
+      true,
+    );
+  });
+
+  it("preserves the pending base question and all IDs when films arrive during sorting", () => {
+    let state = competition(["e", "c", "a", "d", "b"]);
+    const first = getSchedule(state).next!;
+    answer(
+      state,
+      first,
+      first.firstId < first.secondId ? first.firstId : first.secondId,
+    );
+    const pending = getSchedule(state).next;
+    const original = [...state.comparisons];
+    state = appendFilms(state, [{ id: "f", title: "F" }]);
+    state = appendFilms(state, [{ id: "g", title: "G" }]);
+    expect(getSchedule(state).next).toEqual(pending);
+    expect(getSchedule(state).draftOrder).toEqual(state.initialOrder);
+    expect(state.comparisons).toEqual(original);
+    play(state, (a, b) => (a < b ? a : b));
+    expect(getSchedule(state).draftOrder).toEqual([
+      "a",
+      "b",
+      "c",
+      "d",
+      "e",
+      "f",
+      "g",
+    ]);
+    expect(state.comparisons.slice(0, original.length)).toEqual(original);
+  });
+
+  it("finishes the original checks before asking about newly added films", () => {
+    let state = competition(["c", "a", "d", "b"]);
+    while (getSchedule(state).next?.phase === "draft") {
+      const next = getSchedule(state).next!;
+      answer(
+        state,
+        next,
+        next.firstId < next.secondId ? next.firstId : next.secondId,
+      );
+    }
+    const pending = getSchedule(state).next;
+    expect(pending?.phase).toBe("check");
+    const prefix = [...state.comparisons];
+    state = appendFilms(state, [{ id: "e", title: "E" }]);
+    expect(getSchedule(state).next).toEqual(pending);
+    expect(getSchedule(state).draftOrder).toEqual(["a", "b", "c", "d", "e"]);
+    play(state, (a, b) => (a < b ? a : b));
+    expect(state.comparisons.slice(0, prefix.length)).toEqual(prefix);
+    expect(getSchedule(state).draftOrder).toEqual(["a", "b", "c", "d", "e"]);
+  });
+
+  it("queues subsequent batches behind an unfinished insertion and replays undo across the addition boundary", () => {
+    let state = competition(["a", "b", "d", "e"]);
+    play(state, (a, b) => (a < b ? a : b));
+    const original = [...state.comparisons];
+    state = appendFilms(state, [{ id: "c", title: "C" }]);
+    const firstInsertion = getSchedule(state).next!;
+    answer(state, firstInsertion, firstInsertion.firstId);
+    const pending = getSchedule(state).next!;
+    state = appendFilms(state, [{ id: "f", title: "F" }]);
+    expect(getSchedule(state).next).toEqual(pending);
+    expect(getSchedule(state).draftOrder).toEqual([
+      "a",
+      "b",
+      "d",
+      "e",
+      "c",
+      "f",
+    ]);
+    answer(state, pending, pending.secondId);
+    const afterPending = getSchedule(state).next;
+    const undone = state.comparisons.pop()!;
+    state.retractedComparisons = [{ ...undone, retractedAt: "2026-01-02" }];
+    expect(getSchedule(state).next).toEqual(pending);
+    expect(state.comparisons.slice(0, original.length)).toEqual(original);
+    answer(state, pending, pending.secondId);
+    expect(getSchedule(state).next).toEqual(afterPending);
+    play(state, (a, b) => (a < b ? a : b));
+    expect(getSchedule(state).draftOrder).toEqual([
+      "a",
+      "b",
+      "c",
+      "d",
+      "e",
+      "f",
+    ]);
+    expect(state.retractedComparisons).toHaveLength(1);
+
+    state.comparisons.splice(original.length);
+    expect(getSchedule(state).next).toEqual(firstInsertion);
+    expect(getSchedule(state).insertionCount).toBe(0);
+    expect(getSchedule(state).draftOrder).toEqual([
+      "a",
+      "b",
+      "d",
+      "e",
+      "c",
+      "f",
+    ]);
+  });
+
+  it("replays base answers after undo across the first addition boundary", () => {
+    let state = competition(["a", "b"]);
+    play(state, (a, b) => (a < b ? a : b));
+    state = appendFilms(state, [{ id: "c", title: "C" }]);
+    const insertion = getSchedule(state).next;
+    const undone = state.comparisons.pop()!;
+    state.retractedComparisons = [{ ...undone, retractedAt: "2026-01-02" }];
+    expect(getSchedule(state).next).toEqual({
+      firstId: "a",
+      secondId: "b",
+      phase: "draft",
+    });
+    expect(getSchedule(state).draftOrder).toEqual(["a", "b", "c"]);
+    answer(state, getSchedule(state).next!, "a");
+    expect(getSchedule(state).next).toEqual(insertion);
+    play(state, (a, b) => (a < b ? a : b));
+    expect(getSchedule(state)).toMatchObject({
+      complete: true,
+      draftOrder: ["a", "b", "c"],
+      draftCount: 1,
+      insertionCount: 1,
+    });
+    expect(state.retractedComparisons?.[0].id).toBe(undone.id);
+  });
+
+  it("skips duplicate IDs and title/year pairs without changing old film snapshots", () => {
+    const original = competition(["a", "b"]);
+    original.films[0] = {
+      id: "a",
+      title: "Original",
+      year: "2025",
+      poster: "https://example.com/old",
+    };
+    const same = appendFilms(original, [
+      { id: "a", title: "Replacement" },
+      { id: "different", title: " original ", year: "2025" },
+    ]);
+    expect(same).toBe(original);
+    const updated = appendFilms(original, [
+      { id: "c", title: "New", year: "2026" },
+      { id: "d", title: " NEW ", year: "2026" },
+      { id: "c", title: "Other" },
+      { id: "e", title: "New", year: "2027" },
+    ]);
+    expect(updated.films).toEqual([
+      ...original.films,
+      { id: "c", title: "New", year: "2026" },
+      { id: "e", title: "New", year: "2027" },
+    ]);
+    expect(updated.initialOrder).toEqual(["a", "b", "c", "e"]);
+    expect(updated.initialFilmCount).toBe(2);
+    expect(updated.updatedAt).toBe(original.updatedAt);
+  });
+});
+
 describe("rankFilms", () => {
   it("keeps undefeated scores finite and counts repeated check answers", () => {
     const state = competition(["a", "b", "c"]);
@@ -154,16 +394,30 @@ describe("rankFilms", () => {
     );
   });
 
+  it("fits added films from their actual insertion outcomes alongside old answers", () => {
+    let state = competition(["a", "b"]);
+    play(state, (a, b) => (a < b ? a : b));
+    state = appendFilms(state, [{ id: "z", title: "Z" }]);
+    play(state, (a, b) => (a === "z" ? a : b === "z" ? b : a));
+    expect(getSchedule(state).complete).toBe(true);
+    expect(rankFilms(state).map(({ film }) => film.id)).toEqual([
+      "z",
+      "a",
+      "b",
+    ]);
+  });
+
   it("pulls strengths closer together when a win is followed by a tie", () => {
     const state = competition(["a", "b"]);
     const pair: Pair = { firstId: "a", secondId: "b", phase: "draft" };
     answer(state, pair, "a");
     const before = rankFilms(state);
-    const beforeProbability = before[0].score / (before[0].score + before[1].score);
+    const beforeProbability =
+      before[0].score / (before[0].score + before[1].score);
     answer(state, { ...pair, phase: "check" }, null, true);
     const after = rankFilms(state);
     const afterProbability = after[0].score / (after[0].score + after[1].score);
-    expect(after.map(row => row.film.id)).toEqual(["a", "b"]);
+    expect(after.map((row) => row.film.id)).toEqual(["a", "b"]);
     expect(afterProbability).toBeGreaterThan(0.5);
     expect(afterProbability).toBeLessThan(beforeProbability);
     expect(after[0].score * after[1].score).toBeCloseTo(1, 8);

@@ -24,23 +24,31 @@ const comparisonSchema = z.object({
   leftId: z.string(),
   rightId: z.string(),
   outcome: z.enum(["left", "right", "tie"]),
-  phase: z.enum(["draft", "check"]),
+  phase: z.enum(["draft", "check", "insert"]),
   timestamp: dateSchema,
 });
-const competitionSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().trim().min(1),
-  question: z.string().trim().min(1),
-  createdAt: dateSchema,
-  updatedAt: dateSchema,
-  algorithm: z.literal("merge-sort-checks-v1"),
-  films: z.array(filmSchema).min(2),
-  initialOrder: z.array(z.string()),
-  comparisons: z.array(comparisonSchema),
-  retractedComparisons: z
-    .array(comparisonSchema.extend({ retractedAt: dateSchema }))
-    .optional(),
-});
+const competitionSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().trim().min(1),
+    question: z.string().trim().min(1),
+    createdAt: dateSchema,
+    updatedAt: dateSchema,
+    algorithm: z.literal("merge-sort-checks-v1"),
+    films: z.array(filmSchema).min(2),
+    initialOrder: z.array(z.string()),
+    initialFilmCount: z.number().int().min(2).optional(),
+    comparisons: z.array(comparisonSchema),
+    retractedComparisons: z
+      .array(comparisonSchema.extend({ retractedAt: dateSchema }))
+      .optional(),
+  })
+  .refine(
+    (item) =>
+      item.initialFilmCount === undefined ||
+      item.initialFilmCount <= item.initialOrder.length,
+    { message: "Invalid initial film count", path: ["initialFilmCount"] },
+  );
 const archiveSchema = z.object({
   version: z.literal(1),
   competitions: z.array(competitionSchema),

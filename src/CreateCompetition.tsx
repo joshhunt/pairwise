@@ -15,7 +15,7 @@ import {
   MAX_LETTERBOXD_ARCHIVE_BYTES,
   parseLetterboxdExport,
 } from "./letterboxd";
-import type { Film } from "./types";
+import type { Competition, Film } from "./types";
 import { Poster } from "./components";
 import {
   matchMovie,
@@ -24,13 +24,32 @@ import {
   searchMovies,
 } from "./movies";
 
-export default function CreateCompetition({
-  onCreate,
-  pending,
-}: {
+type CreateProps = {
+  mode: "create";
   onCreate: (name: string, question: string, films: Film[]) => Promise<boolean>;
   pending: boolean;
-}) {
+};
+
+type AddProps = {
+  mode: "add";
+  competition: Competition;
+  onAdd: (films: Film[]) => Promise<boolean>;
+  pending: boolean;
+};
+
+type Props = CreateProps | AddProps;
+
+function sameFilm(a: Film, b: Film) {
+  return (
+    a.id === b.id ||
+    (a.title.trim().toLowerCase() === b.title.trim().toLowerCase() &&
+      a.year === b.year)
+  );
+}
+
+export default function CreateCompetition(props: Props) {
+  const { pending } = props;
+  const existingFilms = props.mode === "add" ? props.competition.films : [];
   const [name, setName] = useState("");
   const [question, setQuestion] = useState("Which film do you prefer?");
   const [films, setFilms] = useState<Film[]>([]);
@@ -51,10 +70,13 @@ export default function CreateCompetition({
     completed: number;
     total: number;
   } | null>(null);
-  const unmatched = useMemo(
-    () => films.filter((film) => film.source === "letterboxd"),
-    [films],
-  );
+  const shortlist =
+    props.mode === "add"
+      ? films.filter(
+          (film) => !existingFilms.some((existing) => sameFilm(existing, film)),
+        )
+      : films;
+  const unmatched = shortlist.filter((film) => film.source === "letterboxd");
   const matchController = useRef<AbortController | null>(null);
   const matchRequest = useRef(0);
   const matchingActive = useRef(false);
@@ -144,15 +166,21 @@ export default function CreateCompetition({
     const request = ++matchRequest.current;
     const controller = new AbortController();
     matchController.current = controller;
-    const ids = new Set(films.map((film) => film.id));
+    const ids = new Set([...existingFilms, ...films].map((film) => film.id));
     const titleYear = (film: Film) => {
       const title = film.title.trim().toLowerCase();
       return `${title.length}:${title}${film.year ?? ""}`;
     };
-    const titles = new Set(films.map(titleYear));
-    const candidates = filmsForYear.filter(
-      (film) => !ids.has(film.id) && !titles.has(titleYear(film)),
-    );
+    const titles = new Set([...existingFilms, ...films].map(titleYear));
+    const candidateIds = new Set(ids);
+    const candidateTitles = new Set(titles);
+    const candidates = filmsForYear.filter((film) => {
+      const key = titleYear(film);
+      if (candidateIds.has(film.id) || candidateTitles.has(key)) return false;
+      candidateIds.add(film.id);
+      candidateTitles.add(key);
+      return true;
+    });
     const matches: (Film | null)[] = new Array(candidates.length);
     let next = 0;
     let completed = 0;
@@ -277,17 +305,16 @@ export default function CreateCompetition({
     };
   }, [query, mode]);
 
+  function containsFilm(film: Film) {
+    return (
+      existingFilms.some((existing) => sameFilm(existing, film)) ||
+      films.some((existing) => sameFilm(existing, film))
+    );
+  }
+
   function addFilm(film: Film) {
     if (matchingActive.current) return;
-    if (
-      films.some(
-        (existing) =>
-          existing.id === film.id ||
-          (existing.title.toLowerCase() === film.title.toLowerCase() &&
-            existing.year === film.year),
-      )
-    )
-      return;
+    if (containsFilm(film)) return;
     setFilms((previous) => [...previous, film]);
     setMessage(`${film.title} added.`);
     inputRef.current?.focus();
@@ -303,13 +330,11 @@ export default function CreateCompetition({
       const match = line.match(/^(.*?)\s*(?:\((\d{4})\)|\|\s*(\d{4}))\s*$/);
       const title = (match ? match[1] : line).trim();
       const year = match ? match[2] || match[3] : undefined;
+      const candidate = { id: "", title, year };
       if (
         !title ||
-        [...films, ...additions].some(
-          (film) =>
-            film.title.toLowerCase() === title.toLowerCase() &&
-            film.year === year,
-        )
+        containsFilm(candidate) ||
+        additions.some((film) => sameFilm(film, candidate))
       )
         continue;
       additions.push({
@@ -330,69 +355,135 @@ export default function CreateCompetition({
       submitting.current ||
       matchingActive.current ||
       pending ||
-      !name.trim() ||
-      films.length < 2
+      (props.mode === "create" && (!name.trim() || shortlist.length < 2)) ||
+      (props.mode === "add" && !shortlist.length)
     )
       return;
     submitting.current = true;
     try {
-      await onCreate(name.trim(), question, films);
+      if (props.mode === "add") {
+        if (!(await props.onAdd(shortlist)))
+          setMessage("No new films were saved. Your shortlist is still here.");
+      } else {
+        await props.onCreate(name.trim(), question, shortlist);
+      }
     } finally {
       submitting.current = false;
     }
   }
 
   const maxQuestions =
-    films.length > 1
-      ? films.length * Math.ceil(Math.log2(films.length)) -
-        2 ** Math.ceil(Math.log2(films.length)) +
-        1 +
-        Math.max(0, films.length - 2)
-      : 0;
-
+    props.mode === "add"
+      ? shortlist.reduce(
+          (sum, _, index) =>
+            sum + Math.ceil(Math.log2(existingFilms.length + index + 1)),
+          0,
+        )
+      : shortlist.length > 1
+        ? shortlist.length * Math.ceil(Math.log2(shortlist.length)) -
+          2 ** Math.ceil(Math.log2(shortlist.length)) +
+          1 +
+          Math.max(0, shortlist.length - 2)
+        : 0;
   return (
     <main className="create-page page-width">
-      <a className="back-link" href="#/">
-        <ArrowLeft size={16} /> Your competitions
+      <a
+        className="back-link"
+        href={
+          props.mode === "add"
+            ? `#/competition/${props.competition.id}/compare`
+            : "#/"
+        }
+        aria-disabled={pending}
+        onClick={(event) => {
+          if (pending) event.preventDefault();
+        }}
+      >
+        <ArrowLeft size={16} />{" "}
+        {props.mode === "add" ? "Back to comparisons" : "Your competitions"}
       </a>
       <div className="page-heading">
-        <span className="eyebrow">A NEW PERSPECTIVE</span>
-        <h1>Set the scene.</h1>
-        <p>Pick your films. Decide what matters. Leave the rest to us.</p>
+        {props.mode === "add" ? (
+          <>
+            <span className="eyebrow">GROW YOUR COMPETITION</span>
+            <h1>Add films.</h1>
+            <p>
+              Keep your saved films and choices. Place new additions without
+              starting over.
+            </p>
+          </>
+        ) : (
+          <>
+            <span className="eyebrow">A NEW PERSPECTIVE</span>
+            <h1>Set the scene.</h1>
+            <p>Pick your films. Decide what matters. Leave the rest to us.</p>
+          </>
+        )}
       </div>
       <div className="create-grid">
         <div className="create-fields">
           <section className="form-section">
-            <h2>
-              <span>01</span> The essentials
-            </h2>
-            <label htmlFor="competition-name">Competition name</label>
-            <input
-              id="competition-name"
-              placeholder="e.g. The films that stayed with me"
-              value={name}
-              maxLength={150}
-              onChange={(event) => setName(event.target.value)}
-            />
-            <label htmlFor="question">The question you will answer</label>
-            <select
-              id="question"
-              value={question}
-              onChange={(event) => setQuestion(event.target.value)}
-            >
-              <option>Which film do you prefer?</option>
-              <option>Which is the better film?</option>
-              <option>Which would you rather rewatch tonight?</option>
-              <option>Which would you keep if you could only keep one?</option>
-            </select>
-            <p className="field-hint">
-              We keep this wording visible for every comparison. One question,
-              one consistent ranking.
-            </p>
+            {props.mode === "add" ? (
+              <>
+                <h2>
+                  <span>01</span> Your competition
+                </h2>
+                <dl className="saved-context">
+                  <div>
+                    <dt>Name</dt>
+                    <dd>{props.competition.name}</dd>
+                  </div>
+                  <div>
+                    <dt>Question</dt>
+                    <dd>{props.competition.question}</dd>
+                  </div>
+                  <div>
+                    <dt>Saved films</dt>
+                    <dd>{existingFilms.length}</dd>
+                  </div>
+                </dl>
+                <p className="field-hint">
+                  These details and your earlier answers stay the same. This
+                  list is only for new films.
+                </p>
+              </>
+            ) : (
+              <>
+                <h2>
+                  <span>01</span> The essentials
+                </h2>
+                <label htmlFor="competition-name">Competition name</label>
+                <input
+                  id="competition-name"
+                  placeholder="e.g. The films that stayed with me"
+                  value={name}
+                  maxLength={150}
+                  onChange={(event) => setName(event.target.value)}
+                />
+                <label htmlFor="question">The question you will answer</label>
+                <select
+                  id="question"
+                  value={question}
+                  onChange={(event) => setQuestion(event.target.value)}
+                >
+                  <option>Which film do you prefer?</option>
+                  <option>Which is the better film?</option>
+                  <option>Which would you rather rewatch tonight?</option>
+                  <option>
+                    Which would you keep if you could only keep one?
+                  </option>
+                </select>
+                <p className="field-hint">
+                  We keep this wording visible for every comparison. One
+                  question, one consistent ranking.
+                </p>
+              </>
+            )}
           </section>
           <section className="form-section">
             <h2>
-              <span>02</span> The shortlist
+              <span>02</span>{" "}
+              {props.mode === "add" ? "New films" : "The shortlist"}
             </h2>
             <div className="tabs" aria-label="Film entry method">
               <button
@@ -466,13 +557,7 @@ export default function CreateCompetition({
                       </p>
                     )}
                   {results.map((film) => {
-                    const added = films.some(
-                      (existing) =>
-                        existing.id === film.id ||
-                        (existing.title.toLowerCase() ===
-                          film.title.toLowerCase() &&
-                          existing.year === film.year),
-                    );
+                    const added = containsFilm(film);
                     return (
                       <button
                         key={film.id}
@@ -623,8 +708,12 @@ export default function CreateCompetition({
                               {unmatched.length}{" "}
                               {unmatched.length === 1 ? "film" : "films"} had no
                               confident TMDB match. These films have no TMDB
-                              artwork. Remove them from Your films. Then use
-                              Search films to select a match manually.
+                              artwork. Remove them from{" "}
+                              {props.mode === "add"
+                                ? "New films"
+                                : "Your films"}
+                              . Then use Search films to select a match
+                              manually.
                             </p>
                             <ul>
                               {unmatched.map((film) => (
@@ -648,12 +737,12 @@ export default function CreateCompetition({
         </div>
         <aside className="shortlist-panel">
           <div className="shortlist-header">
-            <h2>Your films</h2>
-            <span className="count-pill">{films.length}</span>
+            <h2>{props.mode === "add" ? "New films" : "Your films"}</h2>
+            <span className="count-pill">{shortlist.length}</span>
           </div>
-          {films.length ? (
+          {shortlist.length ? (
             <ol className="shortlist">
-              {films.map((film, index) => (
+              {shortlist.map((film, index) => (
                 <li key={film.id}>
                   <span className="shortlist-number">
                     {String(index + 1).padStart(2, "0")}
@@ -686,36 +775,54 @@ export default function CreateCompetition({
               <FilmIcon size={32} strokeWidth={1} />
               <h3>A good list starts somewhere.</h3>
               <p>
-                Add at least two films.
-                <br />
-                Around 20 is a great collection.
+                {props.mode === "add"
+                  ? "Add one or more films. Saved films are not listed here."
+                  : "Add at least two films. Around 20 is a great collection."}
               </p>
             </div>
           )}
           <div className="shortlist-bottom">
-            {films.length >= 2 && (
+            {shortlist.length >= (props.mode === "add" ? 1 : 2) && (
               <p>
                 Up to{" "}
                 <strong>
                   {maxQuestions}{" "}
-                  {maxQuestions === 1 ? "comparison" : "comparisons"}
+                  {props.mode === "add"
+                    ? maxQuestions === 1
+                      ? "new comparison"
+                      : "new comparisons"
+                    : maxQuestions === 1
+                      ? "comparison"
+                      : "comparisons"}
                 </strong>{" "}
                 · Pause at any time
               </p>
             )}
             <button
               className="button primary full-width"
-              disabled={pending || matching || !name.trim() || films.length < 2}
+              disabled={
+                pending ||
+                matching ||
+                (props.mode === "create" &&
+                  (!name.trim() || shortlist.length < 2)) ||
+                (props.mode === "add" && !shortlist.length)
+              }
               onClick={() => void submit()}
             >
               {pending
                 ? "Saving…"
                 : matching
                   ? "Matching films…"
-                  : "Let’s compare"}{" "}
+                  : props.mode === "add"
+                    ? "Add to competition"
+                    : "Let’s compare"}{" "}
               <ArrowRight size={17} />
             </button>
-            <small>Your progress saves after every choice.</small>
+            <small>
+              {props.mode === "add"
+                ? "Your saved films and choices stay in place."
+                : "Your progress saves after every choice."}
+            </small>
           </div>
         </aside>
       </div>
