@@ -5,7 +5,7 @@ import type {
   Phase,
   RankedFilm,
   Schedule,
-} from "./types";
+} from "./types.js";
 
 type Choice = "first" | "second" | "tie";
 

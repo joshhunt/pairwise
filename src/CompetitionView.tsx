@@ -251,7 +251,8 @@ function PairChoice({
         event.metaKey ||
         event.ctrlKey ||
         event.altKey ||
-        /INPUT|TEXTAREA|SELECT/.test((event.target as HTMLElement).tagName)
+        /INPUT|TEXTAREA|SELECT/.test((event.target as HTMLElement).tagName) ||
+        (event.target instanceof Element && event.target.closest(".sync-panel"))
       )
         return;
       if (pending) return;

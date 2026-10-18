@@ -1,7 +1,7 @@
 # Pairwise
 
-A React app for personal movie rankings, with a small Express server for TMDB movie search and Letterboxd matching.
-Competitions and comparison histories stay in IndexedDB in your browser. There is no server-side database or user authentication yet.
+A React app for personal movie rankings, with an Express server for TMDB search and optional private sync.
+The browser saves competitions offline in IndexedDB. RxDB replicates them to a shared SQLite workspace when you enable sync.
 
 ## Run
 
@@ -32,6 +32,69 @@ npm start
 
 Open `http://localhost:8080`. Express serves the built frontend and API from the same origin.
 The frontend uses hash-based routes. A static-only host is no longer sufficient for movie search.
+
+## Private sync
+
+Sync is optional. Without `SYNC_SECRET`, the server does not open a database, and competitions stay in each browser.
+Every connected browser shares one workspace. There are no user accounts or per-user permissions.
+
+1. Generate a secret:
+
+   ```sh
+   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+   ```
+
+2. Add the secret to the server's `.env`:
+
+   ```dotenv
+   SYNC_SECRET=paste-the-generated-secret-here
+   ```
+
+3. Restart the server.
+4. Open **Sync**, enter the same secret, and select **Connect sync** on each browser.
+
+The secret must contain at least 32 printable ASCII characters, without surrounding whitespace.
+The server uses `SQLITE_PATH`, which defaults to `data/pairwise.sqlite`. It creates the parent directory if necessary.
+Keep the secret out of `VITE_` variables, images, source files, and public URLs.
+
+Connecting uploads existing local competitions and downloads the server's competitions.
+The browser remembers the secret in device-only IndexedDB settings. Exports and replicated documents never contain the secret.
+Anyone with the secret can read, change, and delete the entire workspace. Use HTTPS outside localhost.
+
+After the app loads, comparisons, undo, imports, and exports work without a server connection.
+A fresh page load still needs the application files. This feature does not install an offline app shell.
+Local saves do not wait for the network. RxDB retries failed requests and resumes from durable checkpoints.
+Other browsers discover changes within about five seconds. **Sync now** requests an immediate catch-up.
+**Disconnect** stops replication and forgets the saved secret. It does not delete local or server competitions.
+
+### Concurrent edits and deletion
+
+Competition histories have a strict answer order. Sync never combines answer arrays from different branches.
+The server version keeps the original competition ID. A divergent offline edit becomes a separate competition named **(conflict copy)**.
+Each copy retains its complete film list, active answers, retractions, and insertion boundary.
+Repeated retries reuse the same copy ID. You can continue either competition independently.
+
+Deletion wins over a concurrent edit, but sync preserves the edit as a conflict copy.
+Deletion markers retain only the competition ID, not film details or answers. They remain in SQLite to prevent the deleted original from returning.
+Review conflict copies before deleting them. Sync is not a substitute for an independent backup.
+
+Normal server restarts preserve the workspace identity and checkpoints.
+If the server database changes or an older backup resets its checkpoint, sync stops with an error.
+Select **Sync now** or reconnect to start a full catch-up without deleting local competitions.
+Connected browsers can repopulate a restored backup with their local changes.
+For backup-only recovery, use a new secret and a clean browser profile.
+
+### Replication library
+
+[RxDB's replication engine](https://rxdb.info/replication.html) supplies the durable change queue, checkpoints, retry handling, and conflict callbacks.
+Its free [Dexie storage](https://rxdb.info/rx-storage-dexie.html) uses IndexedDB. No paid plugin or external sync service is required.
+The Express endpoints implement RxDB's [HTTP protocol](https://rxdb.info/replication-http.html) over Node's built-in SQLite driver.
+SQLite uses WAL and full synchronous commits. Pushes check the assumed server state inside a write transaction.
+Pull checkpoints use a server-assigned sequence, not device clocks.
+Each checkpoint also carries a durable random commit token. A restored database cannot silently reuse an old sequence for different data.
+
+[Electric](https://electric.ax/docs/sync/) and [PowerSync](https://docs.powersync.com/configuration/source-db/setup) do not support SQLite as the source database.
+[Dexie.Syncable](https://github.com/dexie/Dexie.js#legacy-addons-dexie-observable-dexie-syncable) is deprecated.
 
 ## TMDB credential setup
 
@@ -69,17 +132,18 @@ Build and run the production image:
 
 ```sh
 docker build -t pairwise:local .
-docker run --rm --env-file .env -p 8080:8080 pairwise:local
+docker run --rm --env-file .env -v pairwise-data:/data -p 8080:8080 pairwise:local
 ```
 
 Open `http://localhost:8080`. The image builds the frontend and server with Node.js, then runs Express as the non-root `node` user.
 The runtime listens on port 8080 and includes an HTTP health check at `/healthz`.
-Supply `TMDB_READ_ACCESS_TOKEN` at container startup. The image and GitHub Actions build do not need the token.
+Supply `TMDB_READ_ACCESS_TOKEN` and, for sync, `SYNC_SECRET` at container startup. Image builds do not need either secret.
 
 Local-network access works over HTTP, for example `http://10.0.0.23:8080`. IDs use `crypto.getRandomValues`, which does not require HTTPS.
-Use HTTPS for public deployments to protect traffic.
-Competition data stays in the browser, not the container. A new protocol, hostname, or port uses a separate browser store.
-Export and import a backup to move competitions between origins.
+Use HTTPS for deployments outside localhost to protect the sync secret and competition data.
+The image sets `SQLITE_PATH=/data/pairwise.sqlite`. The named `pairwise-data` volume keeps server data when you replace the container.
+Do not override this path with a relative host path in `.env`. A bind-mounted data directory must be writable by the container's `node` user.
+A new protocol, hostname, or port uses a separate browser store. Connect sync or import a backup to load your competitions there.
 
 ## Container publication
 
@@ -97,7 +161,7 @@ Repository or organization policies must permit package publication.
 After the workflow publishes an image, replace `owner/repository` with the lowercase repository path:
 
 ```sh
-docker run --rm --env-file .env -p 8080:8080 ghcr.io/owner/repository:latest
+docker run --rm --env-file .env -v pairwise-data:/data -p 8080:8080 ghcr.io/owner/repository:latest
 ```
 
 New packages are private by default. To allow unauthenticated pulls, change the package visibility to public in GitHub.
@@ -175,7 +239,7 @@ Both models replay all active answers in saved order, including consistency chec
 Each replay starts from fresh ratings. Answer order can affect both models.
 `+N` and `−N` below each preview position show places gained or lost relative to Bradley–Terry. `0` means unchanged.
 
-The selection and results exist only in React memory. They never enter IndexedDB, local or session storage, cookies, URLs, or exports.
+The selection and results exist only in React memory. They never enter IndexedDB, local or session storage, cookies, URLs, exports, or server replication.
 Leaving or reloading the ranking resets the model to Bradley–Terry.
 Exports retain the original competition data. Comparison scheduling, saved answers, revisions, and future comparisons do not change.
 
@@ -183,21 +247,22 @@ Replay code loads only when needed. The TrueSkill dependency is pinned to avoid 
 
 ## Data and replay
 
-The browser saves competitions in an IndexedDB database named `pairwise`.
+The browser uses an RxDB database named `pairwise-sync`, with Dexie-backed IndexedDB storage.
 Each write uses a transaction. The interface advances only after the transaction commits.
 A failed save leaves the last committed state unchanged and shows an error.
 
-The database has three object stores:
-
-| Store | Key | Data |
-| --- | --- | --- |
-| `competitions` | Competition ID | Name, question, initial order, original film count when extended, timestamps, algorithm, and storage revision |
-| `films` | Competition ID + film ID | Film metadata and its position in that competition |
-| `comparisons` | Competition ID + comparison ID | Each answer, its order, and active or retracted state |
+Each competition is one document. Its film metadata, ordered active answers, and retracted answers commit together.
+The document also carries a change ID and an optional conflict-source ID. RxDB manages local revisions and replication checkpoints separately.
 
 Films belong to a competition. A metadata change cannot alter another competition's saved film details.
 An update or delete checks the stored revision. A stale browser tab cannot overwrite a newer save.
-Imports add missing competitions in one transaction. Deletes remove the competition and its child records in one transaction.
+Imports validate the complete archive before a bulk write. Existing IDs, including deletion markers, are skipped.
+Deletes atomically replace the payload with an ID-only deletion marker.
+
+On first load, Pairwise copies the legacy `pairwise` database into RxDB.
+It advances the legacy schema before reading, so older app tabs cannot write after the snapshot.
+A successful copy removes the old stores and keeps a completion marker. A failed copy keeps the source data for retry.
+If an upgrade reports blocked storage, close the older tabs and reload.
 
 ### Export and replay
 
@@ -214,7 +279,7 @@ An alternate ranking model can consume the active comparisons without repeating 
 
 Imports check the data structure and replay the declared scheduler before saving. Imports add missing competition IDs and leave existing IDs unchanged. They do not merge or overwrite a competition.
 
-Data stays in this browser. There is no cloud sync. Clearing site data or using private browsing can delete competitions.
+Clearing site data or using private browsing can delete unsynced competitions. Sync protects only changes that reach the server.
 Export backups regularly. Browser storage errors never trigger an automatic reset.
 
 ## Movie search
@@ -236,4 +301,4 @@ npm test
 npm run build
 ```
 
-The regression suite covers ranking and replay mathematics, input immutability, archive integrity, IndexedDB transactions, API errors, credential redaction, and static-file serving.
+The regression suite covers ranking, replay, archive integrity, local revisions, migration, conflict copies, SQLite checkpoints, authentication, API errors, and static-file serving.

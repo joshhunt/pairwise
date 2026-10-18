@@ -21,7 +21,6 @@ import {
   deleteCompetition,
   downloadArchive,
   importCompetitions,
-  parseArchive,
   readCompetitions,
   shuffledIds,
   StorageConflictError,
@@ -31,6 +30,8 @@ import {
 } from "./storage";
 import CreateCompetition from "./CreateCompetition";
 import CompetitionView from "./CompetitionView";
+import { parseArchive } from "./archive";
+import SyncPanel from "./SyncPanel";
 
 export default function App() {
   const [snapshots, setSnapshots] = useState<CompetitionSnapshot[]>([]);
@@ -99,7 +100,7 @@ export default function App() {
   function reportWriteError(cause: unknown) {
     if (cause instanceof StorageConflictError) {
       setError(
-        "This competition changed in another tab. Your unsaved choice was not applied. Review the latest saved data before trying again.",
+        "This competition changed in another tab or device. Your unsaved choice was not applied. Review the latest saved data before trying again.",
       );
     } else {
       setError(
@@ -136,7 +137,7 @@ export default function App() {
     }
   }
 
-  async function update(competition: Competition, revision: number) {
+  async function update(competition: Competition, revision: string) {
     if (!beginWrite()) return false;
     try {
       await updateCompetition(competition, revision);
@@ -151,7 +152,7 @@ export default function App() {
     }
   }
 
-  async function remove(id: string, revision: number) {
+  async function remove(id: string, revision: string) {
     if (!beginWrite()) return false;
     try {
       await deleteCompetition(id, revision);
@@ -225,6 +226,7 @@ export default function App() {
           </a>
         </nav>
       </header>
+      <SyncPanel />
       {(error || loadError) && (
         <div className="page-width error-banner" role="alert">
           <span>{error || loadError}</span>
@@ -359,6 +361,12 @@ export default function App() {
                 event.target.value = "";
               }}
             />
+            {snapshots.some(({ conflictOf }) => conflictOf !== null) && (
+              <p className="conflict-note" role="status">
+                Concurrent edits are saved as separate conflict copies. Review
+                their histories before deleting any copy.
+              </p>
+            )}
             {competitions.length ? (
               <div className="competition-grid">
                 {competitions.map((competition) => (
@@ -403,8 +411,8 @@ export default function App() {
               </div>
             )}
             <p className="library-note">
-              <ShieldCheck size={13} /> Saved in this browser, not the cloud.
-              Export a backup to keep your choices safe.
+              <ShieldCheck size={13} /> Saved locally first. Enable sync to
+              share between your browsers. Keep a JSON backup.
             </p>
           </section>
           <MethodNotes />
@@ -444,7 +452,7 @@ export default function App() {
             if (
               !pendingRef.current &&
               confirm(
-                `Delete “${selected.name}” and its comparison history? This cannot be undone.`,
+                `Delete “${selected.name}” and its comparison history? This cannot be undone. If sync is enabled, this deletes it from connected browsers too.`,
               )
             )
               await remove(selected.id, selectedSnapshot.revision);
@@ -457,8 +465,8 @@ export default function App() {
           <Clapperboard size={40} />
           <h1>That competition is not here.</h1>
           <p>
-            It may be saved in another browser. You can import a backup from the
-            homepage.
+            Connect sync to load competitions from your server, or import a
+            backup from the homepage.
           </p>
           <a className="button primary" href="#/">
             Back to competitions <ArrowRight size={16} />

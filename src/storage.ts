@@ -1,98 +1,31 @@
-import type { Competition, Comparison, Film } from "./types";
-import { getSchedule } from "./engine";
 import {
-  openDB,
-  type DBSchema,
-  type IDBPDatabase,
-  type IDBPTransaction,
-} from "idb";
-import { z } from "zod";
-
-const dateSchema = z
-  .string()
-  .refine((value) => Number.isFinite(Date.parse(value)), "Invalid date");
-const filmSchema = z.object({
-  id: z.string().min(1),
-  title: z.string().trim().min(1),
-  year: z.string().optional(),
-  poster: z.string().url().startsWith("https://").optional(),
-  director: z.string().optional(),
-  source: z.string().optional(),
-});
-const comparisonSchema = z.object({
-  id: z.string().min(1),
-  leftId: z.string(),
-  rightId: z.string(),
-  outcome: z.enum(["left", "right", "tie"]),
-  phase: z.enum(["draft", "check", "insert"]),
-  timestamp: dateSchema,
-});
-const competitionSchema = z
-  .object({
-    id: z.string().min(1),
-    name: z.string().trim().min(1),
-    question: z.string().trim().min(1),
-    createdAt: dateSchema,
-    updatedAt: dateSchema,
-    algorithm: z.literal("merge-sort-checks-v1"),
-    films: z.array(filmSchema).min(2),
-    initialOrder: z.array(z.string()),
-    initialFilmCount: z.number().int().min(2).optional(),
-    comparisons: z.array(comparisonSchema),
-    retractedComparisons: z
-      .array(comparisonSchema.extend({ retractedAt: dateSchema }))
-      .optional(),
-  })
-  .refine(
-    (item) =>
-      item.initialFilmCount === undefined ||
-      item.initialFilmCount <= item.initialOrder.length,
-    { message: "Invalid initial film count", path: ["initialFilmCount"] },
-  );
-const archiveSchema = z.object({
-  version: z.literal(1),
-  competitions: z.array(competitionSchema),
-});
-
-export function parseArchive(value: unknown): Competition[] {
-  const archive = archiveSchema.parse(value);
-  const ids = new Set<string>();
-  for (const item of archive.competitions) {
-    if (ids.has(item.id))
-      throw new Error("The export contains duplicate competitions.");
-    ids.add(item.id);
-    const filmIds = new Set(item.films.map((film) => film.id));
-    if (
-      filmIds.size !== item.films.length ||
-      item.initialOrder.length !== filmIds.size ||
-      new Set(item.initialOrder).size !== filmIds.size ||
-      item.initialOrder.some((id) => !filmIds.has(id))
-    ) {
-      throw new Error("The export contains an invalid film order.");
-    }
-    const comparisonIds = new Set<string>();
-    for (const comparison of [
-      ...item.comparisons,
-      ...(item.retractedComparisons ?? []),
-    ]) {
-      if (
-        comparisonIds.has(comparison.id) ||
-        !filmIds.has(comparison.leftId) ||
-        !filmIds.has(comparison.rightId) ||
-        comparison.leftId === comparison.rightId
-      ) {
-        throw new Error("The export contains an invalid comparison.");
-      }
-      comparisonIds.add(comparison.id);
-    }
-    getSchedule(item);
-  }
-  return archive.competitions;
-}
+  createRxDatabase,
+  type RxCollection,
+  type RxDatabase,
+  type RxJsonSchema,
+} from "rxdb";
+import { getRxStorageDexie } from "rxdb/plugins/storage-dexie";
+import { sha256 } from "js-sha256";
+import { parseArchive } from "./archive";
+import { createId } from "./id";
+import { migrateLegacy } from "./legacy-migration";
+import {
+  competitionKey,
+  competitionRecord,
+  conflictCopy,
+  deletionRecord,
+  equalSyncContent,
+  isInitialConflictCopy,
+  parseSyncDocument,
+  type CompetitionRecord,
+  type SyncDocument,
+} from "./sync-protocol";
+import type { Competition, Film } from "./types";
 
 export interface CompetitionSnapshot {
   competition: Competition;
-  revision: number;
+  revision: string;
+  conflictOf: string | null;
 }
 
 export class StorageConflictError extends Error {
@@ -101,268 +34,176 @@ export class StorageConflictError extends Error {
     this.name = "StorageConflictError";
   }
 }
-
-interface CompetitionRow extends Omit<
-  Competition,
-  "films" | "comparisons" | "retractedComparisons"
-> {
-  revision: number;
-  hasRetractedComparisons: boolean;
+function isRevisionConflict(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === "object" &&
+    (("status" in error && error.status === 409) ||
+      ("code" in error &&
+        (error.code === "CONFLICT" || error.code === "DOC11")))
+  );
 }
 
-interface FilmRow extends Film {
-  competitionId: string;
-  order: number;
-}
+const schema: RxJsonSchema<CompetitionRecord> = {
+  title: "competition sync record",
+  version: 0,
+  primaryKey: "id",
+  type: "object",
+  properties: {
+    id: { type: "string", maxLength: 64 },
+    payload: { type: "string" },
+    changeId: { type: "string" },
+    conflictOf: { type: ["string", "null"] },
+  },
+  required: ["id", "payload", "changeId", "conflictOf"],
+  // Deterministic conflict copies and other tombstones must remain locally
+  // discoverable, even long after they have been acknowledged by the server.
+};
 
-interface ComparisonRow extends Comparison {
-  competitionId: string;
-  order: number;
-  active: boolean;
-  retractedAt?: string;
-}
-
-interface PairwiseDB extends DBSchema {
-  competitions: { key: string; value: CompetitionRow };
-  films: {
-    key: [string, string];
-    value: FilmRow;
-    indexes: { competitionId: string };
-  };
-  comparisons: {
-    key: [string, string];
-    value: ComparisonRow;
-    indexes: { competitionId: string };
-  };
-}
-
-function openDatabase(): Promise<IDBPDatabase<PairwiseDB>> {
-  // IndexedDB's blocked event must fail the open instead of leaving the UI waiting forever.
-  return new Promise((resolve, reject) => {
-    let blocked = false;
-    void openDB<PairwiseDB>("pairwise", 1, {
-      upgrade(db) {
-        db.createObjectStore("competitions", { keyPath: "id" });
-        const films = db.createObjectStore("films", {
-          keyPath: ["competitionId", "id"],
-        });
-        films.createIndex("competitionId", "competitionId");
-        const comparisons = db.createObjectStore("comparisons", {
-          keyPath: ["competitionId", "id"],
-        });
-        comparisons.createIndex("competitionId", "competitionId");
-      },
-      blocked() {
-        blocked = true;
-        reject(new Error("Pairwise storage is blocked by another open tab."));
-      },
-    }).then((db) => {
-      if (blocked) db.close();
-      else resolve(db);
-    }, reject);
-  });
-}
-
-function competitionRow(
-  competition: Competition,
-  revision: number,
-): CompetitionRow {
-  const {
-    films: _films,
-    comparisons: _comparisons,
-    retractedComparisons,
-    ...metadata
-  } = competition;
-  return {
-    ...metadata,
-    revision,
-    hasRetractedComparisons: retractedComparisons !== undefined,
-  };
-}
-
-function childRows(competition: Competition) {
-  const films: FilmRow[] = competition.films.map((film, order) => ({
-    ...film,
-    competitionId: competition.id,
-    order,
-  }));
-  const comparisons: ComparisonRow[] = [
-    ...competition.comparisons.map((answer, order) => ({
-      ...answer,
-      competitionId: competition.id,
-      order,
-      active: true,
-    })),
-    ...(competition.retractedComparisons ?? []).map((answer, order) => ({
-      ...answer,
-      competitionId: competition.id,
-      order,
-      active: false,
-    })),
-  ];
-  return { films, comparisons };
-}
-
-type WriteTransaction = IDBPTransaction<
-  PairwiseDB,
-  ("competitions" | "films" | "comparisons")[],
-  "readwrite"
->;
-
-async function abortTransaction(tx: WriteTransaction) {
-  try {
-    tx.abort();
-  } catch {
-    // A failed request can already have aborted the transaction.
-  }
-  await tx.done.catch(() => {});
-}
-function observeWrite<T>(request: Promise<T>): Promise<T> {
-  // If a later native write throws synchronously, abort rejects earlier queued requests.
-  void request.catch(() => {});
-  return request;
-}
-
-function queueChildren(tx: WriteTransaction, competition: Competition) {
-  const { films, comparisons } = childRows(competition);
-  return [
-    ...films.map((film) => observeWrite(tx.objectStore("films").put(film))),
-    ...comparisons.map((answer) =>
-      observeWrite(tx.objectStore("comparisons").put(answer)),
-    ),
-  ];
-}
-
-async function deleteChildren(tx: WriteTransaction, id: string) {
-  const [filmKeys, comparisonKeys] = await Promise.all([
-    tx.objectStore("films").index("competitionId").getAllKeys(id),
-    tx.objectStore("comparisons").index("competitionId").getAllKeys(id),
-  ]);
-  return [
-    ...filmKeys.map((key) => observeWrite(tx.objectStore("films").delete(key))),
-    ...comparisonKeys.map((key) =>
-      observeWrite(tx.objectStore("comparisons").delete(key)),
-    ),
-  ];
-}
+type Competitions = RxCollection<CompetitionRecord>;
+type PairwiseDatabase = RxDatabase<{ competitions: Competitions }>;
+let databasePromise: Promise<PairwiseDatabase> | undefined;
+const listeners = new Set<() => void>();
 
 function notifyStorageChanged() {
   for (const listener of listeners) {
     try {
       listener();
     } catch {
-      // A subscriber cannot turn a committed write into a reported failure.
-    }
-  }
-  if (typeof BroadcastChannel !== "undefined") {
-    try {
-      const channel = new BroadcastChannel("pairwise.storage");
-      channel.postMessage(sourceId);
-      channel.close();
-    } catch {
-      // Refresh on focus still discovers commits if broadcast is unavailable.
+      /* A subscriber cannot invalidate a committed write. */
     }
   }
 }
 
-const listeners = new Set<() => void>();
-const sourceId = Math.random().toString(36).slice(2);
-let subscription: BroadcastChannel | undefined;
+async function existingRecords(collection: Competitions, ids: string[]) {
+  if (!ids.length) return [];
+  return collection.storageInstance.findDocumentsById(ids, true);
+}
+
+async function insertMissing(
+  collection: Competitions,
+  competitions: Competition[],
+) {
+  const existing = new Set(
+    (
+      await existingRecords(
+        collection,
+        competitions.map((item) => competitionKey(item.id)),
+      )
+    ).map((doc) => doc.id),
+  );
+  const missing = competitions.filter(
+    (item) => !existing.has(competitionKey(item.id)),
+  );
+  if (missing.length) {
+    const result = await collection.bulkInsert(
+      missing.map((item) => competitionRecord(item, createId())),
+    );
+    // A racing tab can win a duplicate insert. Any other per-row failure must
+    // surface, rather than reporting a partially completed import as successful.
+    const failures = result.error.filter((error) => error.status !== 409);
+    if (failures.length) throw failures[0];
+    return result.success.length;
+  }
+  return 0;
+}
+
+async function openStorage(): Promise<PairwiseDatabase> {
+  let db: PairwiseDatabase | undefined;
+  try {
+    db = await createRxDatabase<{ competitions: Competitions }>({
+      name: "pairwise-sync",
+      storage: getRxStorageDexie(),
+      multiInstance: true,
+      hashFunction: async (input) => {
+        if (typeof input === "string") return sha256(input);
+        if (input instanceof Blob)
+          return sha256(new Uint8Array(await input.arrayBuffer()));
+        return sha256(new Uint8Array(input));
+      },
+      cleanupPolicy: { minimumDeletedTime: Number.POSITIVE_INFINITY },
+    });
+    const { competitions } = await db.addCollections({
+      competitions: {
+        schema,
+        conflictHandler: {
+          isEqual: (a, b) =>
+            equalSyncContent(a as SyncDocument, b as SyncDocument),
+          async resolve({ realMasterState, newDocumentState }) {
+            const master = parseSyncDocument(realMasterState);
+            const local = parseSyncDocument(newDocumentState);
+            if (
+              equalSyncContent(master, local) ||
+              (master._deleted === local._deleted &&
+                master.payload === local.payload)
+            )
+              return master;
+            // Only an unmodified, active deterministic copy is replaying the
+            // initial insertion; a deleted or edited copy is a real user change.
+            if (isInitialConflictCopy(local) && !local._deleted) return master;
+            const losing = local._deleted && !master._deleted ? master : local;
+            if (!losing._deleted) {
+              const copy = conflictCopy(losing);
+              if (!(await existingRecords(competitions, [copy.id])).length) {
+                try {
+                  await competitions.insert(copy);
+                } catch (error) {
+                  if (!(await existingRecords(competitions, [copy.id])).length)
+                    throw error;
+                }
+              }
+            }
+            return local._deleted && !master._deleted ? local : master;
+          },
+        },
+      },
+    });
+    await migrateLegacy(async (rows) => {
+      await insertMissing(competitions, rows);
+    });
+    competitions.$.subscribe(() => notifyStorageChanged());
+    return db;
+  } catch (error) {
+    await db?.close();
+    throw error;
+  }
+}
+
+export function getStorageDatabase(): Promise<PairwiseDatabase> {
+  if (!databasePromise) {
+    databasePromise = openStorage().catch((error) => {
+      databasePromise = undefined;
+      throw error;
+    });
+  }
+  return databasePromise;
+}
+
 export function subscribeToStorage(listener: () => void): () => void {
   listeners.add(listener);
-  if (!subscription && typeof BroadcastChannel !== "undefined") {
-    try {
-      subscription = new BroadcastChannel("pairwise.storage");
-      subscription.onmessage = (event) => {
-        if (event.data === sourceId) return;
-        for (const subscribed of listeners) subscribed();
-      };
-    } catch {
-      // IndexedDB still works when cross-tab channels are blocked; refresh on focus.
-      subscription = undefined;
-    }
-  }
+  void getStorageDatabase().catch(() => listener());
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) {
-      subscription?.close();
-      subscription = undefined;
-    }
   };
 }
 
 export async function readCompetitions(): Promise<CompetitionSnapshot[]> {
-  const db = await openDatabase();
-  try {
-    const tx = db.transaction(
-      ["competitions", "films", "comparisons"],
-      "readonly",
+  const db = await getStorageDatabase();
+  const docs = await db.competitions.find().exec();
+  return docs
+    .map((doc) => {
+      const record = doc.toJSON();
+      return {
+        competition: JSON.parse(record.payload) as Competition,
+        revision: doc.revision,
+        conflictOf: record.conflictOf,
+      };
+    })
+    .sort(
+      (a, b) =>
+        Date.parse(b.competition.createdAt) -
+        Date.parse(a.competition.createdAt),
     );
-    const [rows, films, comparisons] = await Promise.all([
-      tx.objectStore("competitions").getAll(),
-      tx.objectStore("films").getAll(),
-      tx.objectStore("comparisons").getAll(),
-    ]);
-    await tx.done;
-    const filmsByCompetition = new Map<string, FilmRow[]>();
-    const comparisonsByCompetition = new Map<string, ComparisonRow[]>();
-    for (const film of films) {
-      const group = filmsByCompetition.get(film.competitionId) ?? [];
-      group.push(film);
-      filmsByCompetition.set(film.competitionId, group);
-    }
-    for (const answer of comparisons) {
-      const group = comparisonsByCompetition.get(answer.competitionId) ?? [];
-      group.push(answer);
-      comparisonsByCompetition.set(answer.competitionId, group);
-    }
-    return rows
-      .map(({ revision, hasRetractedComparisons, ...metadata }) => {
-        const childFilms = filmsByCompetition.get(metadata.id) ?? [];
-        const answers = comparisonsByCompetition.get(metadata.id) ?? [];
-        const competition: Competition = {
-          ...metadata,
-          films: childFilms
-            .sort((a, b) => a.order - b.order)
-            .map(
-              ({ competitionId: _competitionId, order: _order, ...film }) =>
-                film,
-            ),
-          comparisons: answers
-            .filter((answer) => answer.active)
-            .sort((a, b) => a.order - b.order)
-            .map(
-              ({
-                competitionId: _competitionId,
-                order: _order,
-                active: _active,
-                ...answer
-              }) => answer,
-            ),
-          ...(hasRetractedComparisons && {
-            retractedComparisons: answers
-              .filter((answer) => !answer.active)
-              .sort((a, b) => a.order - b.order)
-              .map(
-                ({
-                  competitionId: _competitionId,
-                  order: _order,
-                  active: _active,
-                  ...answer
-                }) => answer as Comparison & { retractedAt: string },
-              ),
-          }),
-        };
-        return { competition, revision };
-      })
-      .sort(
-        (a, b) =>
-          Date.parse(b.competition.createdAt) -
-          Date.parse(a.competition.createdAt),
-      );
-  } finally {
-    db.close();
-  }
 }
 
 export async function createCompetition(
@@ -372,100 +213,74 @@ export async function createCompetition(
     version: 1,
     competitions: [competition],
   })[0];
-  const db = await openDatabase();
+  const db = await getStorageDatabase();
+  if (
+    (await existingRecords(db.competitions, [competitionKey(validated.id)]))
+      .length
+  )
+    throw new StorageConflictError();
   try {
-    const tx = db.transaction(
-      ["competitions", "films", "comparisons"],
-      "readwrite",
+    const doc = await db.competitions.insert(
+      competitionRecord(validated, createId()),
     );
-    try {
-      if (await tx.objectStore("competitions").get(validated.id))
-        throw new StorageConflictError();
-      await Promise.all([
-        observeWrite(
-          tx.objectStore("competitions").add(competitionRow(validated, 1)),
-        ),
-        ...queueChildren(tx, validated),
-      ]);
-      await tx.done;
-    } catch (error) {
-      await abortTransaction(tx);
-      throw error;
-    }
-    notifyStorageChanged();
-    return { competition: validated, revision: 1 };
-  } finally {
-    db.close();
+    return { competition: validated, revision: doc.revision, conflictOf: null };
+  } catch (error) {
+    if (isRevisionConflict(error)) throw new StorageConflictError();
+    throw error;
   }
 }
 
 export async function updateCompetition(
   competition: Competition,
-  expectedRevision: number,
+  expectedRevision: string,
 ): Promise<CompetitionSnapshot> {
   const validated = parseArchive({
     version: 1,
     competitions: [competition],
   })[0];
-  const db = await openDatabase();
+  const db = await getStorageDatabase();
+  const doc = await db.competitions
+    .findOne(competitionKey(validated.id))
+    .exec();
+  if (!doc || doc.revision !== expectedRevision)
+    throw new StorageConflictError();
   try {
-    const tx = db.transaction(
-      ["competitions", "films", "comparisons"],
-      "readwrite",
-    );
-    const revision = expectedRevision + 1;
-    try {
-      const previous = await tx.objectStore("competitions").get(validated.id);
-      if (!previous || previous.revision !== expectedRevision)
-        throw new StorageConflictError();
-      const deletions = await deleteChildren(tx, validated.id);
-      await Promise.all([
-        ...deletions,
-        observeWrite(
-          tx
-            .objectStore("competitions")
-            .put(competitionRow(validated, revision)),
-        ),
-      ]);
-      await Promise.all(queueChildren(tx, validated));
-      await tx.done;
-    } catch (error) {
-      await abortTransaction(tx);
-      throw error;
-    }
-    notifyStorageChanged();
-    return { competition: validated, revision };
-  } finally {
-    db.close();
+    const updated = await doc.patch({
+      ...competitionRecord(validated, createId(), doc.get("conflictOf")),
+    });
+    return {
+      competition: validated,
+      revision: updated.revision,
+      conflictOf: updated.get("conflictOf"),
+    };
+  } catch (error) {
+    if (isRevisionConflict(error)) throw new StorageConflictError();
+    throw error;
   }
 }
 
 export async function deleteCompetition(
   id: string,
-  expectedRevision: number,
+  expectedRevision: string,
 ): Promise<void> {
-  const db = await openDatabase();
+  const db = await getStorageDatabase();
+  const doc = await db.competitions.findOne(competitionKey(id)).exec();
+  if (!doc || doc.revision !== expectedRevision)
+    throw new StorageConflictError();
   try {
-    const tx = db.transaction(
-      ["competitions", "films", "comparisons"],
-      "readwrite",
-    );
-    try {
-      const previous = await tx.objectStore("competitions").get(id);
-      if (!previous || previous.revision !== expectedRevision)
+    await doc.incrementalModify(async (current) => {
+      // Incremental writes retry storage conflicts. Re-read the durable
+      // revision on *each* attempt so retry never applies a stale delete.
+      const persisted = (
+        await existingRecords(db.competitions, [competitionKey(id)])
+      )[0];
+      if (!persisted || persisted._rev !== expectedRevision || current._deleted)
         throw new StorageConflictError();
-      await Promise.all([
-        ...(await deleteChildren(tx, id)),
-        observeWrite(tx.objectStore("competitions").delete(id)),
-      ]);
-      await tx.done;
-    } catch (error) {
-      await abortTransaction(tx);
-      throw error;
-    }
-    notifyStorageChanged();
-  } finally {
-    db.close();
+      return deletionRecord(current, createId());
+    });
+  } catch (error) {
+    if (isRevisionConflict(error)) throw new StorageConflictError();
+    throw error;
   }
 }
 
@@ -473,34 +288,9 @@ export async function importCompetitions(
   competitions: Competition[],
 ): Promise<{ added: number; skipped: number }> {
   const validated = parseArchive({ version: 1, competitions });
-  const db = await openDatabase();
-  let added = 0;
-  try {
-    const tx = db.transaction(
-      ["competitions", "films", "comparisons"],
-      "readwrite",
-    );
-    try {
-      for (const competition of validated) {
-        if (await tx.objectStore("competitions").get(competition.id)) continue;
-        await Promise.all([
-          observeWrite(
-            tx.objectStore("competitions").add(competitionRow(competition, 1)),
-          ),
-          ...queueChildren(tx, competition),
-        ]);
-        added++;
-      }
-      await tx.done;
-    } catch (error) {
-      await abortTransaction(tx);
-      throw error;
-    }
-    if (added) notifyStorageChanged();
-    return { added, skipped: validated.length - added };
-  } finally {
-    db.close();
-  }
+  const db = await getStorageDatabase();
+  const added = await insertMissing(db.competitions, validated);
+  return { added, skipped: validated.length - added };
 }
 
 export function downloadArchive(

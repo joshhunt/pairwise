@@ -4,6 +4,7 @@ import express, {
 } from "express";
 import { z } from "zod";
 import type { Film } from "../src/types.js";
+import { createSyncRouter, type SyncServerOptions } from "./sync.js";
 
 const searchQuerySchema = z.string().trim().min(2).max(200);
 const matchTitleSchema = z.string().trim().min(1).max(200);
@@ -31,6 +32,7 @@ export interface AppOptions {
   tmdbToken?: string;
   staticDirectory?: string;
   fetchImpl?: typeof fetch;
+  sync?: SyncServerOptions;
 }
 
 class TmdbFailure extends Error {
@@ -153,11 +155,13 @@ export function createApp({
   tmdbToken,
   staticDirectory,
   fetchImpl = fetch,
+  sync,
 }: AppOptions = {}) {
   const app = express();
   const token = tmdbToken?.trim();
   app.disable("x-powered-by");
 
+  app.use("/api/sync", createSyncRouter(sync));
   app.get("/healthz", (_request, response) => {
     response.json({ status: "ok" });
   });
