@@ -23,7 +23,6 @@ export default function SyncPanel() {
     message: "Sync is off. Competitions stay in this browser.",
     connected: false,
   });
-  const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -34,7 +33,6 @@ export default function SyncPanel() {
     setError("");
     try {
       await operation();
-      setSecret("");
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -65,8 +63,12 @@ export default function SyncPanel() {
               {status.message}
             </p>
             <p>
-              Use the same server and secret on each browser. Existing
+              All browsers on this server share one workspace. Existing
               competitions upload when you connect.
+            </p>
+            <p>
+              Anyone who can reach this server can read, change, or delete
+              competitions.
             </p>
             <p>
               Concurrent edits stay in separate competitions marked “conflict
@@ -98,35 +100,13 @@ export default function SyncPanel() {
             )}
           </div>
           {(!status.connected || status.phase === "error") && (
-            <form
-              className="sync-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void run(() => connectSync(secret.trim()));
-              }}
+            <button
+              className="button small primary"
+              disabled={busy}
+              onClick={() => void run(connectSync)}
             >
-              <label htmlFor="sync-secret">Sync secret</label>
-              <input
-                id="sync-secret"
-                type="password"
-                autoComplete="current-password"
-                minLength={32}
-                required
-                disabled={busy}
-                value={secret}
-                onChange={(event) => setSecret(event.target.value)}
-                aria-describedby="sync-secret-help"
-              />
-              <p id="sync-secret-help">
-                Set <code>SYNC_SECRET</code> on the server first. The secret is
-                saved in this browser’s IndexedDB, not in exports. Anyone with
-                the secret can read and change the workspace. Use HTTPS outside
-                localhost.
-              </p>
-              <button className="button small primary" disabled={busy}>
-                {busy ? "Connecting…" : "Connect sync"}
-              </button>
-            </form>
+              {busy ? "Connecting…" : "Connect sync"}
+            </button>
           )}
           {error && (
             <p className="sync-operation-error" role="alert">

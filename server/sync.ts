@@ -1,4 +1,4 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { Router, json, type ErrorRequestHandler } from "express";
 import { z } from "zod";
@@ -273,61 +273,16 @@ export function openSyncStore(path: string): SyncStore {
 }
 
 export interface SyncServerOptions {
-  secret: string;
   store: SyncStore;
 }
 
-export function validateSyncSecret(secret: string): void {
-  if (
-    secret.length < 32 ||
-    secret.trim() !== secret ||
-    /[^\x20-\x7e]/.test(secret)
-  ) {
-    throw new Error(
-      "SYNC_SECRET must be at least 32 printable ASCII characters with no surrounding whitespace.",
-    );
-  }
-}
-
-function credentialMatches(
-  header: string | undefined,
-  secretDigest: Buffer,
-): boolean {
-  const token = header?.match(/^Bearer (.+)$/)?.[1];
-  if (!token) return false;
-  const digest = createHash("sha256").update(token).digest();
-  return timingSafeEqual(digest, secretDigest);
-}
-
-export function createSyncRouter(options?: SyncServerOptions): Router {
-  if (options) validateSyncSecret(options.secret);
+export function createSyncRouter(options: SyncServerOptions): Router {
   const router = Router();
-  router.get("/config", (_request, response) => {
-    response.json({ enabled: options !== undefined });
-  });
-  const secretDigest =
-    options && createHash("sha256").update(options.secret).digest();
-  router.use((request, response, next) => {
-    if (!options || !secretDigest) {
-      response
-        .status(503)
-        .json({
-          error: "Sync is not configured on this server.",
-          code: "sync_disabled",
-        });
-      return;
-    }
-    if (!credentialMatches(request.headers.authorization, secretDigest)) {
-      response.status(401).json({ error: "Invalid sync credentials." });
-      return;
-    }
-    next();
-  });
   router.get("/identity", (_request, response) => {
-    response.json({ workspaceId: options!.store.workspaceId });
+    response.json({ workspaceId: options.store.workspaceId });
   });
   router.use(["/pull", "/push"], (request, response, next) => {
-    if (request.get("X-Pairwise-Workspace") !== options!.store.workspaceId) {
+    if (request.get("X-Pairwise-Workspace") !== options.store.workspaceId) {
       response.status(409).json(workspaceChanged);
       return;
     }
@@ -360,7 +315,7 @@ export function createSyncRouter(options?: SyncServerOptions): Router {
       return;
     }
     try {
-      response.json(options!.store.pull(checkpoint, token ?? "", pageSize));
+      response.json(options.store.pull(checkpoint, token ?? "", pageSize));
     } catch (error) {
       if (error instanceof CheckpointResetError) {
         response.status(409).json({
@@ -380,7 +335,7 @@ export function createSyncRouter(options?: SyncServerOptions): Router {
       response.status(400).json({ error: "Invalid sync batch." });
       return;
     }
-    response.json(options!.store.push(rows));
+    response.json(options.store.push(rows));
   });
   const handleParserError: ErrorRequestHandler = (
     error: unknown,

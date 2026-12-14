@@ -161,7 +161,7 @@ export function createApp({
   const token = tmdbToken?.trim();
   app.disable("x-powered-by");
 
-  app.use("/api/sync", createSyncRouter(sync));
+  if (sync) app.use("/api/sync", createSyncRouter(sync));
   app.get("/healthz", (_request, response) => {
     response.json({ status: "ok" });
   });

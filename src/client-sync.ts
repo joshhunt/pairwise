@@ -12,11 +12,11 @@ import {
 } from "./sync-protocol";
 import { getStorageDatabase } from "./storage";
 import {
-  forgetSyncCredentials,
-  loadSyncCredentials,
-  saveSyncCredentials,
+  forgetSyncConnection,
+  loadSyncConnection,
+  saveSyncConnection,
   subscribeSyncSettings,
-  type SyncCredentials,
+  type SyncConnection,
 } from "./sync-settings";
 
 export interface SyncStatus {
@@ -34,7 +34,7 @@ let status: SyncStatus = {
 };
 let replication:
   RxReplicationState<CompetitionRecord, SyncCheckpoint> | undefined;
-let credentials: SyncCredentials | undefined;
+let connection: SyncConnection | undefined;
 let bootstrap: Promise<void> | undefined;
 let timer: number | undefined;
 let epoch = 0;
@@ -44,7 +44,7 @@ let checkpointReset = false;
 let observingSettings = false;
 let settingsQueue = Promise.resolve();
 let controlVersion = 0;
-let pendingCredentialSave: Promise<void> | undefined;
+let pendingConnectionSave: Promise<void> | undefined;
 
 function setStatus(next: SyncStatus) {
   status = next;
@@ -63,11 +63,10 @@ function reportError(error: unknown) {
     error instanceof Error ? error.message : "Unable to sync right now.";
   const permanent =
     error instanceof SyncRequestError &&
-    ((error.status >= 400 &&
-      error.status < 500 &&
-      error.status !== 408 &&
-      error.status !== 429) ||
-      (error.status === 503 && error.code === "sync_disabled"));
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429;
   if (error instanceof SyncRequestError && error.code === "checkpoint_reset")
     checkpointReset = true;
   if (status.phase === "error" && !permanent) return;
@@ -76,7 +75,7 @@ function reportError(error: unknown) {
     message: permanent
       ? message
       : "Sync server unavailable. Changes remain saved here and will retry.",
-    connected: Boolean(credentials),
+    connected: Boolean(connection),
     lastSyncedAt: status.lastSyncedAt,
   });
   if (permanent) void replication?.pause();
@@ -95,16 +94,13 @@ class SyncRequestError extends Error {
 
 async function request<T>(
   path: string,
-  auth: SyncCredentials | string,
+  connection?: SyncConnection,
   options?: RequestInit,
 ): Promise<T> {
-  const secret = typeof auth === "string" ? auth : auth.secret;
-  const workspaceId = typeof auth === "string" ? undefined : auth.workspaceId;
   const response = await fetch(path, {
     ...options,
     headers: {
-      Authorization: `Bearer ${secret}`,
-      ...(workspaceId && { "X-Pairwise-Workspace": workspaceId }),
+      ...(connection && { "X-Pairwise-Workspace": connection.workspaceId }),
       ...(options?.body && { "Content-Type": "application/json" }),
     },
   });
@@ -118,32 +114,25 @@ async function request<T>(
         ? errorBody.code
         : undefined;
     const generic =
-      response.status === 401
-        ? "Sync secret was rejected. Reconnect with the current secret."
-        : code === "checkpoint_reset"
-          ? "The server checkpoint was reset. Reconnect to sync again."
-          : response.status === 409
-            ? "The server workspace changed. Reconnect to sync again."
-            : response.status === 503 && code === "sync_disabled"
-              ? "Sync is disabled on this server. Your local data is safe."
-              : response.status === 413
-                ? "Sync upload is too large. Local data is safe. Check the server upload limit."
-                : response.status >= 400 &&
-                    response.status < 500 &&
-                    response.status !== 408 &&
-                    response.status !== 429
-                  ? `Sync server rejected the request (${response.status}). Local data is safe. Check the server configuration.`
-                  : `Sync server returned ${response.status}.`;
+      code === "checkpoint_reset"
+        ? "The server checkpoint was reset. Reconnect to sync again."
+        : response.status === 409
+          ? "The server workspace changed. Reconnect to sync again."
+          : response.status === 413
+            ? "Sync upload is too large. Local data is safe. Check the server upload limit."
+            : response.status >= 400 &&
+                response.status < 500 &&
+                response.status !== 408 &&
+                response.status !== 429
+              ? `Sync server rejected the request (${response.status}). Local data is safe. Check the server configuration.`
+              : `Sync server returned ${response.status}.`;
     throw new SyncRequestError(response.status, generic, code);
   }
   return response.json() as Promise<T>;
 }
 
-async function identity(secret: string): Promise<string> {
-  const result = await request<{ workspaceId: string }>(
-    "/api/sync/identity",
-    secret,
-  );
+async function identity(): Promise<string> {
+  const result = await request<{ workspaceId: string }>("/api/sync/identity");
   if (typeof result.workspaceId !== "string" || !result.workspaceId)
     throw new Error("Invalid sync server identity.");
   return result.workspaceId;
@@ -204,21 +193,21 @@ function detachTriggers() {
 function onReturn() {
   settingsChanged();
   void settingsQueue.then(() => {
-    if (credentials && status.phase !== "error") return syncNow();
+    if (connection && status.phase !== "error") return syncNow();
   });
 }
 
-async function start(saved: SyncCredentials) {
+async function start(saved: SyncConnection) {
   const currentEpoch = ++epoch;
   const lastSyncedAt =
-    credentials?.workspaceId === saved.workspaceId
+    connection?.workspaceId === saved.workspaceId
       ? status.lastSyncedAt
       : undefined;
   detachTriggers();
   const previous = replication;
   replication = undefined;
   if (previous) {
-    if (checkpointReset && credentials?.workspaceId === saved.workspaceId)
+    if (checkpointReset && connection?.workspaceId === saved.workspaceId)
       await previous.remove();
     else await previous.cancel();
   }
@@ -227,7 +216,7 @@ async function start(saved: SyncCredentials) {
   settling = false;
   const db = await getStorageDatabase();
   if (epoch !== currentEpoch) return;
-  credentials = saved;
+  connection = saved;
   const resync$ = new Subject<"RESYNC">();
   const current = replicateRxCollection<CompetitionRecord, SyncCheckpoint>({
     collection: db.competitions,
@@ -272,7 +261,7 @@ async function start(saved: SyncCredentials) {
           if (
             replication === current &&
             epoch === currentEpoch &&
-            credentials === saved
+            connection === saved
           )
             reportError(error);
           throw error;
@@ -312,7 +301,7 @@ async function start(saved: SyncCredentials) {
           if (
             replication === current &&
             epoch === currentEpoch &&
-            credentials === saved
+            connection === saved
           )
             reportError(error);
           throw error;
@@ -354,14 +343,14 @@ async function start(saved: SyncCredentials) {
 function settingsChanged() {
   settingsQueue = settingsQueue
     .then(async () => {
-      const saved = await loadSyncCredentials();
+      const saved = await loadSyncConnection();
       if (!saved) {
         ++controlVersion;
         ++epoch;
         detachTriggers();
         const previous = replication;
         replication = undefined;
-        credentials = undefined;
+        connection = undefined;
         checkpointReset = false;
         settling = false;
         await previous?.cancel();
@@ -370,10 +359,7 @@ function settingsChanged() {
           message: "Saved on this device only.",
           connected: false,
         });
-      } else if (
-        saved.secret !== credentials?.secret ||
-        saved.workspaceId !== credentials.workspaceId
-      ) {
+      } else if (saved.workspaceId !== connection?.workspaceId) {
         ++controlVersion;
         await start(saved);
       }
@@ -388,8 +374,8 @@ function ensureBootstrap(): Promise<void> {
   }
   if (!bootstrap)
     bootstrap = (async () => {
-      const saved = await loadSyncCredentials();
-      if (saved && !credentials) await start(saved);
+      const saved = await loadSyncConnection();
+      if (saved && !connection) await start(saved);
     })()
       .catch(reportError)
       .finally(() => {
@@ -409,27 +395,27 @@ export function subscribeSync(
   };
 }
 
-export async function connectSync(secret: string): Promise<void> {
+export async function connectSync(): Promise<void> {
   const intent = ++controlVersion;
   await ensureBootstrap();
   if (intent !== controlVersion) return;
   const connectingEpoch = ++epoch;
   setStatus({
     phase: "connecting",
-    message: "Checking sync credentials…",
-    connected: Boolean(credentials),
+    message: "Connecting to sync server…",
+    connected: Boolean(connection),
     lastSyncedAt: status.lastSyncedAt,
   });
   try {
-    const workspaceId = await identity(secret);
+    const workspaceId = await identity();
     if (intent !== controlVersion || epoch !== connectingEpoch) return;
-    const next = { secret, workspaceId };
-    const saving = saveSyncCredentials(next);
-    pendingCredentialSave = saving;
+    const next = { workspaceId };
+    const saving = saveSyncConnection(next);
+    pendingConnectionSave = saving;
     try {
       await saving;
     } finally {
-      if (pendingCredentialSave === saving) pendingCredentialSave = undefined;
+      if (pendingConnectionSave === saving) pendingConnectionSave = undefined;
     }
     if (intent !== controlVersion || epoch !== connectingEpoch) return;
     await start(next);
@@ -445,15 +431,15 @@ export async function disconnectSync(): Promise<void> {
   ++epoch;
   await ensureBootstrap();
   if (intent !== controlVersion) return;
-  await pendingCredentialSave?.catch(() => {});
+  await pendingConnectionSave?.catch(() => {});
   if (intent !== controlVersion) return;
   ++epoch;
   detachTriggers();
   const previous = replication;
   replication = undefined;
-  credentials = undefined;
+  connection = undefined;
   await previous?.cancel();
-  await forgetSyncCredentials();
+  await forgetSyncConnection();
   if (intent === controlVersion)
     setStatus({
       phase: "local",
@@ -464,12 +450,12 @@ export async function disconnectSync(): Promise<void> {
 
 export async function syncNow(): Promise<void> {
   await ensureBootstrap();
-  const saved = credentials;
+  const saved = connection;
   if (!saved) return;
   let expectedEpoch = epoch;
   try {
-    const actual = await identity(saved.secret);
-    if (epoch !== expectedEpoch || credentials !== saved) return;
+    const actual = await identity();
+    if (epoch !== expectedEpoch || connection !== saved) return;
     if (actual !== saved.workspaceId)
       throw new SyncRequestError(
         409,
@@ -479,7 +465,7 @@ export async function syncNow(): Promise<void> {
       expectedEpoch = epoch + 1;
       await start(saved);
     }
-    if (epoch !== expectedEpoch || credentials !== saved || !replication)
+    if (epoch !== expectedEpoch || connection !== saved || !replication)
       return;
     const current = replication;
     const atFailure = failure;
@@ -502,7 +488,7 @@ export async function syncNow(): Promise<void> {
     if (
       replication === current &&
       epoch === expectedEpoch &&
-      credentials === saved &&
+      connection === saved &&
       failure === atFailure &&
       !current.isPaused() &&
       status.phase !== "error" &&
@@ -515,6 +501,6 @@ export async function syncNow(): Promise<void> {
         lastSyncedAt: new Date().toISOString(),
       });
   } catch (error) {
-    if (epoch === expectedEpoch && credentials === saved) reportError(error);
+    if (epoch === expectedEpoch && connection === saved) reportError(error);
   }
 }

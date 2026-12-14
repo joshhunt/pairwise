@@ -1,6 +1,6 @@
 # Pairwise
 
-A React app for personal movie rankings, with an Express server for TMDB search and optional private sync.
+A React app for personal movie rankings, with an Express server for TMDB search and optional browser sync.
 The browser saves competitions offline in IndexedDB. RxDB replicates them to a shared SQLite workspace when you enable sync.
 
 ## Run
@@ -33,39 +33,23 @@ npm start
 Open `http://localhost:8080`. Express serves the built frontend and API from the same origin.
 The frontend uses hash-based routes. A static-only host is no longer sufficient for movie search.
 
-## Private sync
+## Sync
 
-Sync is optional. Without `SYNC_SECRET`, the server does not open a database, and competitions stay in each browser.
-Every connected browser shares one workspace. There are no user accounts or per-user permissions.
+The server provides one shared SQLite workspace. Browsers stay local until you select **Connect sync**.
+Open **Sync** and select **Connect sync** on each browser. No password or server credential is required.
 
-1. Generate a secret:
+Sync has no authentication. Anyone who can reach the server can read, change, and delete the entire workspace.
+Keep the server on a trusted network.
 
-   ```sh
-   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
-   ```
-
-2. Add the secret to the server's `.env`:
-
-   ```dotenv
-   SYNC_SECRET=paste-the-generated-secret-here
-   ```
-
-3. Restart the server.
-4. Open **Sync**, enter the same secret, and select **Connect sync** on each browser.
-
-The secret must contain at least 32 printable ASCII characters, without surrounding whitespace.
 The server uses `SQLITE_PATH`, which defaults to `data/pairwise.sqlite`. It creates the parent directory if necessary.
-Keep the secret out of `VITE_` variables, images, source files, and public URLs.
-
 Connecting uploads existing local competitions and downloads the server's competitions.
-The browser remembers the secret in device-only IndexedDB settings. Exports and replicated documents never contain the secret.
-Anyone with the secret can read, change, and delete the entire workspace. Use HTTPS outside localhost.
+The browser remembers the connection and workspace ID in device-only IndexedDB settings.
 
 After the app loads, comparisons, undo, imports, and exports work without a server connection.
 A fresh page load still needs the application files. This feature does not install an offline app shell.
 Local saves do not wait for the network. RxDB retries failed requests and resumes from durable checkpoints.
 Other browsers discover changes within about five seconds. **Sync now** requests an immediate catch-up.
-**Disconnect** stops replication and forgets the saved secret. It does not delete local or server competitions.
+**Disconnect** stops replication and forgets the saved connection. It does not delete local or server competitions.
 
 ### Concurrent edits and deletion
 
@@ -82,7 +66,7 @@ Normal server restarts preserve the workspace identity and checkpoints.
 If the server database changes or an older backup resets its checkpoint, sync stops with an error.
 Select **Sync now** or reconnect to start a full catch-up without deleting local competitions.
 Connected browsers can repopulate a restored backup with their local changes.
-For backup-only recovery, use a new secret and a clean browser profile.
+For backup-only recovery, use a new server origin and a clean browser profile.
 
 ### Replication library
 
@@ -137,10 +121,10 @@ docker run --rm --env-file .env -v pairwise-data:/data -p 8080:8080 pairwise:loc
 
 Open `http://localhost:8080`. The image builds the frontend and server with Node.js, then runs Express as the non-root `node` user.
 The runtime listens on port 8080 and includes an HTTP health check at `/healthz`.
-Supply `TMDB_READ_ACCESS_TOKEN` and, for sync, `SYNC_SECRET` at container startup. Image builds do not need either secret.
+Supply `TMDB_READ_ACCESS_TOKEN` at container startup for movie search. Sync needs no credential. Image builds do not need the TMDB token.
 
 Local-network access works over HTTP, for example `http://10.0.0.23:8080`. IDs use `crypto.getRandomValues`, which does not require HTTPS.
-Use HTTPS for deployments outside localhost to protect the sync secret and competition data.
+Use HTTPS to protect competition data in transit. HTTPS does not restrict access to the workspace.
 The image sets `SQLITE_PATH=/data/pairwise.sqlite`. The named `pairwise-data` volume keeps server data when you replace the container.
 Do not override this path with a relative host path in `.env`. A bind-mounted data directory must be writable by the container's `node` user.
 A new protocol, hostname, or port uses a separate browser store. Connect sync or import a backup to load your competitions there.
@@ -175,6 +159,9 @@ For a private package, authenticate with `docker login ghcr.io` and a token with
 4. Pause at any time. The homepage shows saved competitions and their progress.
 5. Open the final ranking, or view a provisional ranking from an in-progress competition card.
 6. Export a JSON backup to keep the data or move it to another browser.
+
+Ranking titles wrap across lines so long film names remain visible on narrow screens.
+Elo and TrueSkill scores appear below the titles on mobile to preserve reading space.
 
 Desktop shortcuts: left/right arrows choose a film, `T` records a tie, and `Z` undoes the last choice.
 
@@ -301,4 +288,4 @@ npm test
 npm run build
 ```
 
-The regression suite covers ranking, replay, archive integrity, local revisions, migration, conflict copies, SQLite checkpoints, authentication, API errors, and static-file serving.
+The regression suite covers ranking, replay, archive integrity, local revisions, migration, conflict copies, SQLite checkpoints, unauthenticated sync, API errors, and static-file serving.

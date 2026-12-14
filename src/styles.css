@@ -188,23 +188,12 @@ a svg {
   min-width: 0;
 }
 .sync-description p,
-.sync-form p,
 .sync-operation-error {
   font-size: 12px;
   line-height: 1.7;
 }
 .sync-description p + p {
   margin-top: 10px;
-  color: #646b5b;
-}
-.sync-form {
-  flex: 1 1 300px;
-  max-width: 380px;
-  min-width: 0;
-}
-.sync-form p {
-  margin: 9px 0 15px;
-  font-size: 11px;
   color: #646b5b;
 }
 .sync-actions {
@@ -1574,9 +1563,10 @@ kbd {
   min-width: 0;
 }
 .rank-film h3 {
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.5;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .rank-film > span {
   font-size: 10px;
@@ -2221,7 +2211,7 @@ kbd {
     font-size: 10px;
   }
   .rank-film h3 {
-    font-size: 12px;
+    font-size: 18px;
   }
   .ranking-list li {
     gap: 15px;
@@ -2253,9 +2243,6 @@ kbd {
   }
 }
 @media (max-width: 560px) {
-  .sync-form input {
-    font-size: 16px;
-  }
   .page-width {
     padding-left: 20px;
     padding-right: 20px;
@@ -2842,6 +2829,9 @@ kbd {
     padding: 15px 0 21px;
     min-height: 97px;
   }
+  .ranking-list li:has(.replay-score) {
+    padding-bottom: 44px;
+  }
   .rank-number {
     font-size: 21px;
     width: 24px;
@@ -2849,10 +2839,6 @@ kbd {
   .ranking-list .poster {
     width: 32px;
     height: 48px;
-  }
-  .rank-film h3 {
-    font-size: 11px;
-    line-height: 1.5;
   }
   .rank-film > span {
     font-size: 8px;
@@ -2878,6 +2864,10 @@ kbd {
     flex-shrink: 0;
   }
   .score-value.replay-score {
+    position: absolute;
+    bottom: 10px;
+    left: 78px;
+    text-align: left;
     min-width: 85px;
   }
   .replay-score small {

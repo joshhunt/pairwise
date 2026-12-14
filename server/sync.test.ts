@@ -10,9 +10,8 @@ import {
 } from "../src/sync-protocol.js";
 import type { Competition } from "../src/types.js";
 import { createApp } from "./app.js";
-import { openSyncStore, type SyncStore, validateSyncSecret } from "./sync.js";
+import { openSyncStore, type SyncStore } from "./sync.js";
 
-const secret = "private-sync-secret-with-32-characters-plus";
 const resources: {
   servers: Server[];
   stores: SyncStore[];
@@ -38,10 +37,7 @@ afterEach(async () => {
 });
 
 async function start(store?: SyncStore) {
-  const server = createApp({ sync: store && { secret, store } }).listen(
-    0,
-    "127.0.0.1",
-  );
+  const server = createApp({ sync: store && { store } }).listen(0, "127.0.0.1");
   resources.servers.push(server);
   await new Promise<void>((resolve, reject) => {
     server.once("listening", resolve);
@@ -63,10 +59,7 @@ async function temporaryStore() {
 }
 
 function headers(workspaceId: string): Record<string, string> {
-  return {
-    Authorization: `Bearer ${secret}`,
-    "X-Pairwise-Workspace": workspaceId,
-  };
+  return { "X-Pairwise-Workspace": workspaceId };
 }
 
 function document(id: string, name: string, changeId: string): SyncDocument {
@@ -119,43 +112,33 @@ async function pull(
   });
 }
 
-describe("private SQLite sync HTTP API", () => {
-  it("keeps sync disabled without a configured store and rejects weak secrets", async () => {
-    expect(() => validateSyncSecret("too-short")).toThrow();
-    expect(() => validateSyncSecret(` ${secret}`)).toThrow();
-    const base = await start();
-    const config = await fetch(`${base}/api/sync/config`);
-    expect(await config.json()).toEqual({ enabled: false });
-    const response = await fetch(`${base}/api/sync/identity`);
-    expect(response.status).toBe(503);
-    expect(await response.json()).toMatchObject({ code: "sync_disabled" });
-  });
+describe("SQLite sync HTTP API", () => {
 
-  it("authenticates before reading JSON, rejects workspace changes, and reveals no credentials", async () => {
+  it("serves identity, push and pull without credentials and rejects malformed JSON and workspace changes", async () => {
     const { store } = await temporaryStore();
     const base = await start(store);
-    expect(await (await fetch(`${base}/api/sync/config`)).json()).toEqual({
-      enabled: true,
-    });
-    for (const authorization of [
-      undefined,
-      "Bearer wrong",
-      `Basic ${secret}`,
-    ]) {
-      const response = await fetch(`${base}/api/sync/push`, {
-        method: "POST",
-        headers: authorization
-          ? { Authorization: authorization, "Content-Type": "application/json" }
-          : { "Content-Type": "application/json" },
-        body: "not valid JSON",
-      });
-      expect(response.status).toBe(401);
-      expect(await response.text()).not.toContain(secret);
-    }
-    const identity = await fetch(`${base}/api/sync/identity`, {
-      headers: headers(store.workspaceId),
-    });
+    const identity = await fetch(`${base}/api/sync/identity`);
+    expect(identity.status).toBe(200);
     expect(await identity.json()).toEqual({ workspaceId: store.workspaceId });
+    const malformed = await fetch(`${base}/api/sync/push`, {
+      method: "POST",
+      headers: {
+        ...headers(store.workspaceId),
+        "Content-Type": "application/json",
+      },
+      body: "not valid JSON",
+    });
+    expect(malformed.status).toBe(400);
+    const entry = document("open", "Open workspace", changeIds[0]);
+    expect(
+      await (
+        await push(base, store.workspaceId, [{ newDocumentState: entry }])
+      ).json(),
+    ).toEqual([]);
+    expect(await (await pull(base, store.workspaceId)).json()).toEqual({
+      documents: [entry],
+      checkpoint: { sequence: 1, token: expect.any(String) },
+    });
     for (const route of ["/pull?after=0&limit=1", "/push"]) {
       const response = await fetch(`${base}/api/sync${route}`, {
         method: route === "/push" ? "POST" : "GET",
@@ -166,15 +149,14 @@ describe("private SQLite sync HTTP API", () => {
         ...(route === "/push" ? { body: "not valid JSON" } : {}),
       });
       expect(response.status).toBe(409);
-      expect(await response.json()).toEqual({
-        error: "The server workspace changed. Reconnect to sync again.",
+      expect(await response.json()).toMatchObject({
         code: "workspace_changed",
       });
     }
     expect((await pull(base, store.workspaceId)).status).toBe(200);
   });
 
-  it("keeps separate SQLite workspaces isolated even with the same shared secret", async () => {
+  it("keeps separate SQLite workspaces isolated", async () => {
     const first = await temporaryStore();
     const second = await temporaryStore();
     const firstBase = await start(first.store);

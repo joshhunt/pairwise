@@ -8,7 +8,7 @@ import {
   syncNow,
   type SyncStatus,
 } from "./client-sync";
-import { loadSyncCredentials } from "./sync-settings";
+import { loadSyncConnection } from "./sync-settings";
 import {
   competitionRecord,
   type SyncDocument,
@@ -105,7 +105,7 @@ it("keeps disconnect authoritative when a previous manual sync identity request 
   const states: SyncStatus[] = [];
   const unsubscribe = subscribeSync((status) => states.push(status));
   try {
-    await connectSync("secret");
+    await connectSync();
     await syncNow();
     holdIdentity = true;
     const pending = syncNow();
@@ -116,7 +116,7 @@ it("keeps disconnect authoritative when a previous manual sync identity request 
     const local = fixture("disconnect-while-identity-pending");
     await createCompetition(local);
     expect(states.at(-1)?.phase).toBe("local");
-    expect(await loadSyncCredentials()).toBeUndefined();
+    expect(await loadSyncConnection()).toBeUndefined();
     expect(
       (await readCompetitions()).some((row) => row.competition.id === local.id),
     ).toBe(true);
@@ -130,11 +130,12 @@ it("keeps disconnect authoritative when a previous manual sync identity request 
   }
 });
 
-it("ignores an old request failure after replacing credentials and continues polling remote changes", async () => {
+it("ignores an old request failure after reconnecting and continues polling remote changes", async () => {
   const oldPull = deferred<Response>();
   let holdOldPull = false;
   let pendingOldPull = false;
   let secondPullObserved = false;
+  let connectionGeneration = 0;
   let temporarilyUnavailable = false;
   let sequence = 0;
   const remote = new Map<
@@ -142,16 +143,17 @@ it("ignores an old request failure after replacing credentials and continues pol
     { document: SyncDocument; sequence: number }
   >();
   const browser = setupBrowser(async (request) => {
-    const secret = request.headers.get("authorization");
+    expect(request.headers.has("authorization")).toBe(false);
     if (request.url.endsWith("/identity"))
       return Response.json({ workspaceId: "same-workspace" });
     if (request.url.includes("/pull")) {
-      if (secret === "Bearer first" && holdOldPull) {
+      if (connectionGeneration === 0 && holdOldPull) {
+        holdOldPull = false;
         pendingOldPull = true;
         return oldPull.promise;
       }
-      if (secret === "Bearer second") secondPullObserved = true;
-      if (secret === "Bearer second" && temporarilyUnavailable)
+      if (connectionGeneration === 1) secondPullObserved = true;
+      if (connectionGeneration === 1 && temporarilyUnavailable)
         return Response.json({ error: "proxy restarting" }, { status: 503 });
       const after = Number(new URL(request.url).searchParams.get("after"));
       const changes = [...remote.values()].filter(
@@ -180,18 +182,20 @@ it("ignores an old request failure after replacing credentials and continues pol
   const statuses: SyncStatus[] = [];
   const unsubscribe = subscribeSync((status) => statuses.push(status));
   try {
-    await connectSync("first");
+    await connectSync();
     await syncNow();
     holdOldPull = true;
     const pendingSync = syncNow();
     await vi.waitFor(() => expect(pendingOldPull).toBe(true), {
       timeout: 2000,
     });
-    const replacement = connectSync("second");
+    await disconnectSync();
+    connectionGeneration++;
+    const replacement = connectSync();
     await vi.waitFor(() => expect(secondPullObserved).toBe(true), {
       timeout: 2000,
     });
-    oldPull.resolve(Response.json({ error: "old secret" }, { status: 401 }));
+    oldPull.resolve(Response.json({ error: "old workspace" }, { status: 409 }));
     await replacement;
     await pendingSync;
     await syncNow();

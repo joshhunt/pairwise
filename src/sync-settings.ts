@@ -1,7 +1,6 @@
 import { openDB, type IDBPDatabase } from "idb";
 
-export interface SyncCredentials {
-  secret: string;
+export interface SyncConnection {
   workspaceId: string;
 }
 const listeners = new Set<() => void>();
@@ -75,24 +74,36 @@ function settingsDB() {
   });
 }
 
-export async function loadSyncCredentials(): Promise<
-  SyncCredentials | undefined
-> {
+export async function loadSyncConnection(): Promise<SyncConnection | undefined> {
   const db = await settingsDB();
   try {
-    return (await db.get("settings", "sync")) as SyncCredentials | undefined;
+    const tx = db.transaction("settings", "readwrite");
+    const saved: unknown = await tx.store.get("sync");
+    if (!saved || typeof saved !== "object" || !("workspaceId" in saved)) {
+      await tx.done;
+      return undefined;
+    }
+    const workspaceId = saved.workspaceId;
+    if (typeof workspaceId !== "string" || !workspaceId) {
+      await tx.done;
+      return undefined;
+    }
+    if (Object.keys(saved).some((key) => key !== "workspaceId"))
+      await tx.store.put({ workspaceId }, "sync");
+    await tx.done;
+    return { workspaceId };
   } finally {
     db.close();
   }
 }
 
-export async function saveSyncCredentials(
-  credentials: SyncCredentials,
+export async function saveSyncConnection(
+  connection: SyncConnection,
 ): Promise<void> {
   const db = await settingsDB();
   try {
     const tx = db.transaction("settings", "readwrite");
-    await tx.store.put(credentials, "sync");
+    await tx.store.put({ workspaceId: connection.workspaceId }, "sync");
     await tx.done;
     signalOtherTabs();
   } finally {
@@ -100,7 +111,7 @@ export async function saveSyncCredentials(
   }
 }
 
-export async function forgetSyncCredentials(): Promise<void> {
+export async function forgetSyncConnection(): Promise<void> {
   const db = await settingsDB();
   try {
     const tx = db.transaction("settings", "readwrite");

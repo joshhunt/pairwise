@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createApp } from "./app.js";
-import { openSyncStore, validateSyncSecret } from "./sync.js";
+import { openSyncStore } from "./sync.js";
 
 function listenPort(value: string | undefined): number {
   if (value === undefined) return 8080;
@@ -17,16 +17,13 @@ function listenPort(value: string | undefined): number {
 const port = listenPort(process.env.PORT);
 const host = process.env.HOST?.trim() || "0.0.0.0";
 const tmdbToken = process.env.TMDB_READ_ACCESS_TOKEN?.trim();
-const syncSecret = process.env.SYNC_SECRET;
-if (syncSecret !== undefined) validateSyncSecret(syncSecret);
 const sqlitePath = resolve(process.env.SQLITE_PATH ?? "data/pairwise.sqlite");
-if (syncSecret !== undefined)
-  mkdirSync(dirname(sqlitePath), { recursive: true });
-const store = syncSecret === undefined ? undefined : openSyncStore(sqlitePath);
+mkdirSync(dirname(sqlitePath), { recursive: true });
+const store = openSyncStore(sqlitePath);
 const app = createApp({
   tmdbToken,
   staticDirectory: resolve(process.cwd(), "dist"),
-  sync: store && syncSecret ? { secret: syncSecret, store } : undefined,
+  sync: { store },
 });
 const server = app.listen(port, host, () => {
   console.log(
@@ -40,7 +37,7 @@ function shutdown() {
   shuttingDown = true;
   server.close((error) => {
     try {
-      store?.close();
+      store.close();
     } catch {
       console.error("Failed to close sync database.");
       process.exitCode = 1;
