@@ -1014,18 +1014,59 @@ select {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.letterboxd-unmatched {
-  margin-top: 14px;
-  color: #8b795e;
-  font-size: 12px;
-  line-height: 1.6;
+.fix-matches .count-pill {
+  margin-left: 10px;
+  vertical-align: middle;
 }
-.letterboxd-unmatched ul {
-  margin: 8px 0 0;
-  padding-left: 20px;
-  max-height: 180px;
-  overflow-y: auto;
+.fix-queue {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+.fix-queue > li {
+  border-bottom: 1px solid var(--line);
+}
+.fix-queue-item {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 12px 5px;
   overflow-wrap: anywhere;
+}
+.fix-queue-item strong {
+  font-size: 14px;
+  font-weight: 500;
+}
+.fix-queue-item small {
+  color: var(--muted);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.fix-queue > li.current {
+  background: #f1f1e6;
+}
+.fix-queue > li.current .fix-queue-item {
+  font-weight: 600;
+}
+.fix-panel {
+  padding: 4px 5px 14px;
+}
+.fix-panel .search-results {
+  margin-top: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.fix-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
 }
 .shortlist-panel {
   border: 1px solid var(--line);

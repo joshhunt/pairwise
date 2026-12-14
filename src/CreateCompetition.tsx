@@ -18,6 +18,7 @@ import {
 import type { Competition, Film } from "./types";
 import { createId } from "./id";
 import { Poster } from "./components";
+import FixMatches from "./FixMatches";
 import {
   matchMovie,
   MOVIE_SOURCE_LABEL,
@@ -311,6 +312,33 @@ export default function CreateCompetition(props: Props) {
       existingFilms.some((existing) => sameFilm(existing, film)) ||
       films.some((existing) => sameFilm(existing, film))
     );
+  }
+
+  function isInListExcept(candidate: Film, original: Film) {
+    return (
+      existingFilms.some((existing) => sameFilm(existing, candidate)) ||
+      films.some(
+        (existing) =>
+          existing.id !== original.id && sameFilm(existing, candidate),
+      )
+    );
+  }
+
+  function pickMatch(original: Film, match: Film) {
+    if (matchingActive.current || isInListExcept(match, original)) return;
+    setFilms((previous) =>
+      previous.map((film) => (film.id === original.id ? match : film)),
+    );
+    setMessage(`${original.title} matched to ${match.title}.`);
+  }
+
+  function keepWithoutMatch(original: Film) {
+    setFilms((previous) =>
+      previous.map((film) =>
+        film.id === original.id ? { ...film, source: "manual" } : film,
+      ),
+    );
+    setMessage(`${original.title} kept without a TMDB match.`);
   }
 
   function addFilm(film: Film) {
@@ -703,28 +731,6 @@ export default function CreateCompetition(props: Props) {
                             {importMessage}
                           </p>
                         )}
-                        {unmatched.length > 0 && (
-                          <div className="letterboxd-unmatched" role="status">
-                            <p>
-                              {unmatched.length}{" "}
-                              {unmatched.length === 1 ? "film" : "films"} had no
-                              confident TMDB match. These films have no TMDB
-                              artwork. Remove them from{" "}
-                              {props.mode === "add"
-                                ? "New films"
-                                : "Your films"}
-                              . Then use Search films to select a match
-                              manually.
-                            </p>
-                            <ul>
-                              {unmatched.map((film) => (
-                                <li key={film.id}>
-                                  {film.title} ({film.year})
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
                       </>
                     )}
                   </>
@@ -735,6 +741,18 @@ export default function CreateCompetition(props: Props) {
               {message}
             </p>
           </section>
+          <FixMatches
+            films={unmatched}
+            disabled={matching || pending}
+            isInList={isInListExcept}
+            onPick={pickMatch}
+            onKeep={keepWithoutMatch}
+            onRemove={(film) =>
+              setFilms((previous) =>
+                previous.filter((item) => item.id !== film.id),
+              )
+            }
+          />
         </div>
         <aside className="shortlist-panel">
           <div className="shortlist-header">
